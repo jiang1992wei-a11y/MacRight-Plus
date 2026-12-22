@@ -1,8 +1,8 @@
-# MacRight 架构设计文档
+# MacRight+ 架构设计文档
 
 ## 1. 项目概述
 
-MacRight 是一款 macOS Finder 右键菜单扩展工具，为 Finder 添加以下功能：
+MacRight+ 是一款 macOS Finder 右键菜单扩展工具，为 Finder 添加以下功能：
 - 新建文本文件 (.txt)
 - 新建 Word 文档 (.docx)
 - 新建 Excel 表格 (.xlsx)
@@ -48,7 +48,7 @@ Finder Sync Extension 是唯一能**直接在右键菜单顶层添加菜单项**
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                     MacRight.app (宿主应用)                   │
+│                     MacRight+.app (宿主应用)                   │
 │  ┌────────────────────────────────────────────────────────┐  │
 │  │ SwiftUI App                                            │  │
 │  │ - ContentView: 扩展状态、启用引导                        │  │
@@ -69,18 +69,18 @@ Finder Sync Extension 是唯一能**直接在右键菜单顶层添加菜单项**
 │  ┌────────────────────────────────────────────────────────┐  │
 │  │ Shared/ (共享代码)                                      │  │
 │  │ - Constants.swift: App Group ID 等常量                   │  │
-│  │ - Preferences.swift: UserDefaults 封装                   │  │
+│  │ - Preferences.swift: 菜单配置与模板存储                   │  │
 │  └────────────────────────────────────────────────────────┘  │
 └─────────────────────────────────────────────────────────────┘
 
-通信方式: App Group 共享 UserDefaults (group.com.macright.app)
+配置目录 ~/Library/Application Support/MacRight/
 ```
 
 ### 3.1 双 Target 架构
 
 项目包含两个编译目标：
 
-**Target 1: MacRight (宿主应用)**
+**Target 1: MacRight+ (宿主应用)**
 - 类型：macOS Application (.app)
 - 框架：SwiftUI
 - 职责：
@@ -96,7 +96,7 @@ Finder Sync Extension 是唯一能**直接在右键菜单顶层添加菜单项**
   - 向 Finder 右键菜单注入菜单项
   - 执行文件创建、终端打开等操作
 - Bundle ID: `com.macright.app.FinderSyncExtension`
-- 嵌入位置：`MacRight.app/Contents/PlugIns/FinderSyncExtension.appex`
+- 嵌入位置：`MacRight+.app/Contents/PlugIns/FinderSyncExtension.appex`
 
 ### 3.2 为什么需要宿主 App
 
@@ -104,15 +104,15 @@ macOS 要求 App Extension 必须嵌入在一个宿主 App 中，不能独立分
 1. 作为扩展的载体（.appex 放在 .app 的 PlugIns 目录下）
 2. 让系统发现和注册扩展
 3. 提供用户界面（设置、引导）
-4. 通过 App Group 与扩展共享偏好设置
+4. 通过本地配置文件与扩展共享菜单和模板
 
 ---
 
 ## 4. 目录结构
 
 ```
-mac-right/
-├── MacRight.xcodeproj/                    # Xcode 项目（xcodegen 生成）
+MacRight-Plus/
+├── MacRight+.xcodeproj/                    # Xcode 项目（xcodegen 生成）
 ├── project.yml                            # xcodegen 声明式配置
 ├── build.sh                               # 一键构建+签名+安装脚本
 │
@@ -145,7 +145,7 @@ mac-right/
 │   └── create_templates.py                # 模板文件生成脚本
 │
 ├── build/                                 # 构建输出（git ignored）
-│   └── MacRight.app/
+│   └── MacRight+.app/
 └── dist/                                  # 分发包输出
     └── MacRight-1.0.0.dmg
 ```
@@ -167,7 +167,7 @@ mac-right/
 
 ```
 init()
-  └── 设置 directoryURLs = ["/"]  // 监听全盘，所有目录都显示菜单
+  └── 监控根目录和挂载卷，响应卷挂载、卸载、改名事件，每 10 分钟兜底检查
 
 menu(for: FIMenuKind) -> NSMenu
   └── 构建右键菜单项，每次右键都会调用
@@ -181,7 +181,7 @@ openTerminal(_ sender:)
 
 targetDirectory -> URL?
   └── 确定文件创建的目标目录
-  └── 优先使用选中的文件夹，否则使用当前 Finder 窗口的目录
+  └── 空白处使用当前目录，单个文件夹使用其自身，文件和应用包使用父目录，多选时仅提供逐行复制路径
 ```
 
 **关于 Action 路由**：
@@ -197,25 +197,13 @@ Finder Sync 扩展的菜单项 **不能** 设置 `item.target = self`。Finder �
 | docx | .docx | 未命名文档.docx | 复制模板 |
 | xlsx | .xlsx | 未命名表格.xlsx | 复制模板 |
 | pptx | .pptx | 未命名演示.pptx | 复制模板 |
+| md | .md | 未命名文档.md | 空文件 |
+| sh | .sh | 未命名脚本.sh | Bash 首行，无执行权限 |
+| sql | .sql | 未命名查询.sql | 空文件 |
+| json | .json | 未命名数据.json | 空对象 |
+| yaml | .yaml | 未命名配置.yaml | 空文件 |
 
-**创建流程**：
-
-```
-createFile(type, in: directory)
-  │
-  ├── 1. startAccessingSecurityScopedResource() // 请求沙盒访问权限
-  ├── 2. uniqueURL() // 生成不冲突的文件名
-  │       └── 未命名文档.docx → 未命名文档 2.docx → 未命名文档 3.docx
-  │
-  ├── [txt] Data().write() // 直接写空数据
-  │
-  └── [docx/xlsx/pptx]
-      ├── 3a. Bundle.main.url(forResource:) // 从扩展 Bundle 读取模板
-      ├── 3b. Data(contentsOf:).write(to:) // 写入目标路径
-      │
-      ├── 失败后备 → FileManager.createFile()
-      └── 再失败后备 → /bin/cp 命令行复制
-```
+用户也可输入单个自定义文件名创建空文件。成功后通过 `activateFileViewerSelecting` 在访达中选中新文件。使用 `.withoutOverwriting` 排他写入，重名时从 2 开始追加编号并重试。其他错误由扩展弹窗说明，日志仅记录错误类别。
 
 **模板文件**：
 - 内置于扩展 Bundle 的 `Resources/Templates/` 目录
@@ -242,39 +230,20 @@ open(at: directory, using: app)
 - Terminal.app (`com.apple.Terminal`)
 - iTerm2 (`com.googlecode.iterm2`)
 
-### 5.4 Preferences.swift — 偏好设置
+### 5.4 Preferences.swift — 菜单和模板
 
-通过 **App Group** (`group.com.macright.app`) 实现宿主 App 和扩展之间的数据共享：
+主程序和扩展使用 `~/Library/Application Support/MacRight/`。主程序的沙盒读写例外仅覆盖此目录。首次未找到配置时，尝试从旧 App Group 偏好读取终端和三个 Office 开关。
 
-```
-宿主 App (SettingsView)                扩展 (FinderSync)
-       │                                      │
-       ▼                                      ▼
-  Preferences.shared                    Preferences.shared
-       │                                      │
-       ▼                                      ▼
-  UserDefaults(suiteName:              UserDefaults(suiteName:
-    "group.com.macright.app")            "group.com.macright.app")
-       │                                      │
-       └──────────── 共享存储 ─────────────────┘
-```
-
-可配置项：
-| Key | 类型 | 默认值 | 说明 |
-|-----|------|--------|------|
-| preferredTerminal | String | "Terminal" | 默认终端 App |
-| enableDocx | Bool | true | 是否显示 Word 菜单项 |
-| enableXlsx | Bool | true | 是否显示 Excel 菜单项 |
-| enablePptx | Bool | true | 是否显示 PowerPoint 菜单项 |
-
----
+- `Menu-v1.plist` 保存有序菜单项、所属分组、开关和终端偏好。内置项使用固定 ID，自定义项使用 UUID。扩展用 NSMenuItem.tag 映射持久 ID，分发不依赖名称。文件名保持兼容，schemaVersion 标记配置格式。
+- `Template-<UUID>` 保存模板字节。先写新副本，再原子替换配置，历史记录引用独立的 Vault 副本。最后一个引用消失后，Retired 记录清理起点，至少 24 小时后才回收。
+- 扩展在打开菜单时读取配置，仅在执行模板命令时读取内容。应用按 Bundle ID 解析，找不到时不显示。
 
 ## 6. App Bundle 结构
 
-最终产物 `MacRight.app` 的内部结构：
+最终产物 `MacRight+.app` 的内部结构：
 
 ```
-MacRight.app/
+MacRight+.app/
 └── Contents/
     ├── Info.plist                          # App 元数据
     ├── PkgInfo                            # 包类型标识 "APPL????"
@@ -346,7 +315,7 @@ com.apple.security.application-groups             = ["group.com.macright.app"]
 | /Applications | 不可以 | 需要管理员权限 |
 | 其他用户目录 | 不可以 | 无权限 |
 
-> 注意：`temporary-exception` 类权限在 ad-hoc 签名下无效，需要正式 Developer ID 签名才生效。
+> 临时签名安装后需在目标系统验证主程序保存和扩展读取两端。
 
 ---
 
@@ -357,19 +326,21 @@ com.apple.security.application-groups             = ["group.com.macright.app"]
 ```
 build.sh 执行流程：
 
-1. 清理 build/ 目录
+1. 检测 arm64 SwiftUI 编译兼容性，清理上次的 build/MacRight+.app
 2. 创建 App Bundle 目录结构
 3. swiftc 编译宿主 App → MacRight 可执行文件
 4. swiftc 编译扩展 → FinderSyncExtension 可执行文件
    └── 特殊标志：-Xlinker -e -Xlinker _NSExtensionMain (入口点)
-5. 复制模板文件到扩展 Resources
+5. 复制 Office 模板到扩展，使用 iconutil 打包宿主应用图标
 6. 生成 Info.plist (App + Extension)
 7. Ad-hoc 代码签名 (带 entitlements)
-8. 安装到 /Applications
-9. 清理 build/ 中的扩展副本 (防止重复注册)
-10. pluginkit 注册并启用扩展
-11. 启动 App
+8. 验签，CI 构建到此结束
+9. 暂存并校验新应用，取消开发副本的扩展注册
+10. 备份旧版并安装，注册 /Applications 下的扩展
+11. 启动应用，核对进程及扩展启用状态，升级失败时恢复备份
 ```
+
+安装器由 build.sh 加锁调用 Scripts/install.sh。在同一卷暂存应用，校验签名和标识后替换。通过激活检查后保留一个 previous 副本。未完成事务在退出或下次运行安装器时处理。测试脚本用隔离目录模拟安装，不启动真实系统插件。
 
 ### 8.2 为什么不用 xcodebuild
 
@@ -402,11 +373,9 @@ build.sh 执行流程：
 
 ## 10. 已知限制与踩坑记录
 
-### 10.1 Finder Sync Extension 不支持子菜单
+### 10.1 子菜单兼容性
 
-在 macOS Sequoia 上，Finder 会拆解扩展返回的 NSMenu，重新组装到自己的右键菜单中。这个过程中**子菜单 (submenu) 会丢失**或行为异常（点击父项直接关闭菜单）。
-
-**结论**：只能使用扁平菜单结构。
+分组可平铺或放入单层子菜单。若系统提前关闭子菜单，请在该组切回平铺。
 
 ### 10.2 菜单项 Action 不能设置 target
 
@@ -416,9 +385,9 @@ Finder Sync 扩展的菜单项通过 Finder 的 responder chain 分发 action，
 
 macOS Sequoia 的 `pluginkit` 强制要求扩展声明 `com.apple.security.app-sandbox = true`，否则拒绝注册。
 
-### 10.4 Ad-hoc 签名下 temporary-exception 无效
+### 10.4 临时签名和配置共享
 
-`com.apple.security.temporary-exception.*` 系列权限需要正式的 Team ID 签名才生效。Ad-hoc 签名时这些声明被忽略。
+在本机临时签名下，App Group 容器可定位但写入被拒绝。应用改用专属 Application Support 目录，保留沙盒。通过真实的模板保存和访达创建验证两端访问。
 
 ### 10.5 Bundle.main 在扩展中指向扩展自身
 
@@ -426,4 +395,4 @@ macOS Sequoia 的 `pluginkit` 强制要求扩展声明 `com.apple.security.app-s
 
 ### 10.6 build/ 和 /Applications 双副本导致菜单重复
 
-LaunchServices 会同时发现两个位置的扩展，导致右键菜单项重复出现。解决方案：构建后删除 `build/` 中的 `.appex`。
+安装时使用 `pluginkit -r` 取消开发副本的注册，保留两份完整的签名。用 `pluginkit -mAv -i com.macright.app.FinderSyncExtension` 检查实际路径。

@@ -1,29 +1,23 @@
-import Foundation
 import AppKit
 
-final class TerminalLauncher {
-
+enum TerminalLauncher {
     static func open(at directory: URL, using app: TerminalApp) {
-        let bundleID = app.bundleIdentifier
-        let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        open(at: directory, bundleID: app.bundleIdentifier, name: app.displayName)
+    }
 
-        guard let appURL = appURL else {
-            NSLog("MacRight: \(app.displayName) not found")
+    static func open(at directory: URL, bundleID: String, name: String) {
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            FinderSync.reportFailure("无法打开 \(name)", message: "未找到应用，请检查安装情况。")
             return
         }
+        open([directory], with: appURL, name: name)
+    }
 
-        let config = NSWorkspace.OpenConfiguration()
-        config.arguments = []
-
-        // For Terminal.app, opening a folder URL directly opens a new window cd'd to that path
-        // For iTerm, we pass the directory as an argument
-        NSWorkspace.shared.open(
-            [directory],
-            withApplicationAt: appURL,
-            configuration: config
-        ) { app, error in
-            if let error = error {
-                NSLog("MacRight: Failed to open terminal: \(error.localizedDescription)")
+    static func open(_ urls: [URL], with appURL: URL, name: String) {
+        NSWorkspace.shared.open(urls, withApplicationAt: appURL,
+                                configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            if let error {
+                FinderSync.reportFailure("无法打开 \(name)", message: error.localizedDescription)
             }
         }
     }

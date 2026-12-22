@@ -10,36 +10,41 @@ permissions:
 
 jobs:
   build:
-    name: Build MacRight
-    runs-on: macos-14
+    name: Build MacRight+
+    runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Generate Office templates
         run: python3 Scripts/create_templates.py
 
-      - name: Build universal binary
+      - name: Test file creation
+        run: ./build.sh --test
+
+      - name: Build arm64 app
         env:
           CI: "true"
         run: |
           chmod +x build.sh
-          ./build.sh "${{ github.ref_name }}"
+          ./build.sh "$GITHUB_REF_NAME"
 
-      - name: Verify universal binary
+      - name: Verify ARM64 binaries
         run: |
-          file build/MacRight.app/Contents/MacOS/MacRight
-          file build/MacRight.app/Contents/PlugIns/FinderSyncExtension.appex/Contents/MacOS/FinderSyncExtension
+          test "$(lipo -archs build/MacRight+.app/Contents/MacOS/MacRight)" = arm64
+          test "$(lipo -archs build/MacRight+.app/Contents/PlugIns/FinderSyncExtension.appex/Contents/MacOS/FinderSyncExtension)" = arm64
 
       - name: Package as zip
         run: |
           cd build
-          ditto -c -k --keepParent MacRight.app MacRight-${{ github.ref_name }}.zip
+          ditto -c -k --keepParent MacRight+.app "MacRight-Plus-$GITHUB_REF_NAME.zip"
 
       - name: Generate release notes
         id: notes
         run: |
-          VERSION="${{ github.ref_name }}"
+          VERSION="$GITHUB_REF_NAME"
           # 获取上一个 tag
           PREV_TAG=$(git tag --sort=-version:refname | grep -v "^${VERSION}$" | head -1)
           if [ -n "$PREV_TAG" ]; then
@@ -49,22 +54,23 @@ jobs:
           fi
           # 写入 release notes 文件
           cat > release_notes.md << EOF
-          ## MacRight ${VERSION}
+          ## MacRight+ ${VERSION}
 
           macOS Finder 右键菜单增强工具
 
           ### 系统要求
           - macOS 13.0 (Ventura) 或更高版本
-          - 支持 Apple Silicon (M1/M2/M3/M4) 和 Intel
+          - 仅支持 Apple Silicon
 
           ### 安装方法
-          1. 下载 \`MacRight-${VERSION}.zip\`
-          2. 解压后将 \`MacRight.app\` 拖入 \`/Applications\`
-          3. 打开 MacRight，按提示启用 Finder 扩展
+          1. 下载 \`MacRight-Plus-${VERSION}.zip\`
+          2. 解压后将 \`MacRight+.app\` 拖入 \`/Applications\`
+          3. 打开 MacRight+，按提示启用 Finder 扩展
 
           ### 功能
           - 右键新建 txt / docx / xlsx / pptx 文件
           - 右键在当前目录打开终端 (Terminal / iTerm2)
+          - 支持菜单分组、实时预览、自定义模板和配置备份
           - 支持内置硬盘、外接硬盘、U盘
 
           ### 更新内容
@@ -74,8 +80,8 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: MacRight ${{ github.ref_name }}
+          name: MacRight+ ${{ github.ref_name }}
           body_path: release_notes.md
           draft: false
           prerelease: false
-          files: build/MacRight-${{ github.ref_name }}.zip
+          files: build/MacRight-Plus-${{ github.ref_name }}.zip

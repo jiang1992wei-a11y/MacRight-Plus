@@ -1,4 +1,6 @@
-# MacRight
+# MacRight+
+
+![MacRight+](MacRight/Assets.xcassets/AppIcon.appiconset/icon_128x128.png)
 
 > Extend macOS Finder right-click menu with quick file creation and terminal access.
 
@@ -6,7 +8,7 @@
 
 ---
 
-macOS has long lacked a built-in "New File" option in Finder's context menu — something Windows users take for granted. **MacRight** fills this gap with a lightweight Finder Sync Extension.
+macOS has long lacked a built-in "New File" option in Finder's context menu — something Windows users take for granted. **MacRight+** fills this gap with a lightweight Finder Sync Extension.
 
 ## Features
 
@@ -15,8 +17,12 @@ macOS has long lacked a built-in "New File" option in Finder's context menu — 
 - **New Excel Spreadsheet** — Create a blank `.xlsx` file
 - **New PowerPoint Presentation** — Create a blank `.pptx` file
 - **Open Terminal Here** — Launch Terminal.app or iTerm2 at the current directory
+- **Copy Full Path** — Copy the current folder or selected items, one path per line.
+- **New Developer File** — Create Markdown, Shell, SQL, JSON or YAML files. Shell scripts start with a Bash shebang and are non-executable. JSON starts with `{}`.
+- **New Custom File** — Enter a filename such as `README`, `.env` or `example.swift` to create an empty file. Paths are rejected.
+- **Open in Editor** — Open the current folder or a selected item in VS Code or IntelliJ IDEA. Only installed editors appear.
 
-All menu items appear directly in Finder's right-click context menu — no extra clicks needed.
+Finder selects the new file. Press Return to rename it. By default, multi-selection offers Copy Full Path. Editors and custom apps can opt into multiple selection.
 
 ## Screenshots
 
@@ -27,23 +33,26 @@ All menu items appear directly in Finder's right-click context menu — no extra
 ## Requirements
 
 - macOS 13.0 (Ventura) or later
-- Apple Silicon or Intel Mac
+- Apple Silicon only (arm64)
 
 ## Installation
 
-### Option 1: Download DMG
+### Option 1: Download ZIP
 
-Download the latest `.dmg` from [Releases](../../releases), open it, and drag **MacRight.app** to `/Applications`.
+Download the latest `.zip` from [Releases](../../releases), open it, and drag **MacRight+.app** to `/Applications`.
 
 ### Option 2: Build from Source
 
 ```bash
 # Clone the repository
-git clone https://github.com/AgentBuff/mac-right.git
-cd mac-right
+git clone https://github.com/jiang1992wei-a11y/MacRight-Plus.git
+cd MacRight-Plus
 
 # Generate blank Office templates
 python3 Scripts/create_templates.py
+
+# Optional file creation tests in a temporary directory
+./build.sh --test
 
 # Build, sign, install, and launch
 ./build.sh
@@ -53,19 +62,19 @@ python3 Scripts/create_templates.py
 
 ### Enable the Extension
 
-After installation, you need to manually enable the Finder extension:
+The installer tries to enable the extension. If it remains disabled, follow these steps.
 
 1. Open **System Settings**
 2. Go to **General** → **Login Items & Extensions**
 3. Click **Added Extensions**
-4. Find **MacRight** and enable the **Finder Extension**
+4. Find **MacRight+** and enable the **Finder Extension**
 
-Or launch MacRight.app and click the "Open System Settings" button.
+Or launch MacRight+.app and click the "Open System Settings" button.
 
 ## Usage
 
 1. Right-click (or Control-click) in any Finder window
-2. You'll see MacRight's menu items in the context menu
+2. You'll see MacRight+'s menu items in the context menu
 3. Click to create a file or open terminal
 
 Created files use auto-incrementing names to avoid conflicts:
@@ -73,24 +82,39 @@ Created files use auto-incrementing names to avoid conflicts:
 
 ## Configuration
 
-Open MacRight.app and go to **Settings** (Cmd + ,):
+Open MacRight+ to customize Finder. Changes apply the next time you open a context menu.
 
-- **Terminal**: Choose between Terminal.app and iTerm2
-- **File Types**: Toggle which file types appear in the context menu (Word, Excel, PowerPoint)
+- **Menu** — Toggle visibility, drag siblings or use the arrows to reorder them. Use the pencil to rename an entry or assign it to a group. Names must be unique.
+- **Groups** — Choose inline sections or one level of submenus. Removing a group moves its entries to the top level.
+- **Templates** — Enter a menu title and filename, then type text or import a local file. The app stores a copy, including binary content.
+- **Applications** — Choose an installed app to open the selected item or its containing folder. Removing an entry leaves the app installed.
+- **General** — Choose a terminal, toggle menu icons and automatic file selection, or reset the layout while retaining custom apps and templates.
 
-Settings sync between the host app and extension via App Group shared UserDefaults.
+## Menu workspace
+
+Drag a handle onto a group to move an item or onto the bottom target to return it to the top level. Double-click a title to rename. Search, collapse groups, enable or move selected items in bulk and undo recent edits. The preview uses the same six selection contexts and filename rules as Finder. All selected files must match the configured extensions. Group filters also apply to children.
+
+Use the pencil to change visibility or choose an icon. Installed applications use their own icons by default. Imported thumbnails are embedded in configuration backups. General settings include System, Light and Dark appearance.
+
+## Backup and recovery
+
+Export a `.macright` file in Configuration Management to transfer current preferences, menu entries, app identifiers and template contents. The file is not encrypted. Import only trusted packages. Imports and restores preserve the previous configuration. History retains 10 revisions by default, configurable to 5, 10, 20 or 50. To preserve local history too, back up `~/Library/Application Support/MacRight/`.
+
+Startup checks templates and attempts recovery from a separate copy or retained history. Use Check and Repair to repeat the checks. Newer, incompatible schemas are left untouched.
+
+Version settings live in `Version.xcconfig`. Run `./build.sh --rollback` to swap back to the previous installed app. This does not revert user settings.
 
 ## Architecture
 
 ```
-MacRight.app (Host App — SwiftUI settings UI)
+MacRight+.app (Host App — SwiftUI settings UI)
 └── Contents/PlugIns/
     └── FinderSyncExtension.appex (Finder Sync Extension — context menu)
 ```
 
 - **Host App**: Displays extension status, provides settings UI, guides users to enable the extension
 - **Extension**: Registers with Finder via `FIFinderSync`, builds context menu, handles file creation and terminal launching
-- **Communication**: App Group shared `UserDefaults` (`group.com.macright.app`)
+- **Communication**: An atomically saved local configuration read when the menu opens
 
 For detailed architecture, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -123,7 +147,7 @@ See the full [Development Guide](docs/DEVELOPMENT.md) for:
 ./build.sh
 
 # View extension logs
-log stream --predicate 'eventMessage CONTAINS "MacRight"'
+log stream --predicate 'subsystem == "com.macright.app.FinderSyncExtension"'
 
 # Check extension registration
 pluginkit -m -p com.apple.FinderSync
@@ -131,13 +155,15 @@ pluginkit -m -p com.apple.FinderSync
 
 ## Known Limitations
 
-- **Submenus not supported** — macOS Sequoia has a bug where Finder Sync Extension submenus dismiss prematurely. All items use a flat menu layout.
+- **Submenus** — Switch a group to inline mode if your macOS version dismisses submenus prematurely.
 - **System directories** — Sandbox restrictions prevent file creation in system directories like `/Users` or `/Applications`. This is expected macOS behavior.
 - **Ad-hoc signing** — Without a Developer ID, other users need to right-click → Open to bypass Gatekeeper on first launch.
 
 ## License
 
 [MIT](LICENSE)
+
+Based on [AgentBuff/MacRight](https://github.com/AgentBuff/MacRight). The original MIT license and copyright notices are preserved.
 
 ## Acknowledgments
 

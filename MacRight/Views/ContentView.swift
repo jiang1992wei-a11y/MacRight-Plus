@@ -1,149 +1,309 @@
 import SwiftUI
 import FinderSync
 
+@MainActor
+final class MenuStore: ObservableObject {
+    @Published private(set) var config = Configuration()
+    @Published private(set) var history: [Snapshot] = []
+    @Published private(set) var busy: String?
+    @Published private(set) var locked = false
+    @Published var error: String?
+    @Published var notice = ""
+    @Published private var undoStack: [Configuration] = []
+    var canUndo: Bool { !undoStack.isEmpty && busy == nil && !locked }
+
+    func undo() {
+        guard canUndo, let old = undoStack.last else { return }
+        Task {
+            do {
+                try await save(old, record: false)
+                undoStack.removeLast()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    init() { inspect(initial: true) }
+
+    private func refreshHistory() async {
+        history = await Task.detached { (try? Preferences.shared.history()) ?? [] }.value
+    }
+
+    func inspect(initial: Bool = false) {
+        guard busy == nil else { return }
+        busy = "正在检查配置与模板…"
+        Task {
+            defer { busy = nil }
+            do {
+                let result = try await Task.detached { try Preferences.shared.startup() }.value
+                undoStack.removeAll()
+                config = result.0
+                locked = false
+                notice = result.1 ?? (initial ? "" : "检查完成，配置和模板均可使用。")
+            } catch {
+                locked = true
+                notice = error.localizedDescription
+            }
+            await refreshHistory()
+        }
+    }
+
+    func save(_ next: Configuration, payload: (UUID, TemplateSource)? = nil, record: Bool = true) async throws {
+        guard !locked, busy == nil else { throw SettingsError("请先在配置管理中完成检查或恢复。") }
+        busy = "正在保存…"
+        defer { busy = nil }
+        let previous = config
+        config = try await Task.detached {
+            try Preferences.shared.save(next, replacing: previous, payload: payload)
+        }.value
+        if record && previous != config {
+            undoStack.append(previous)
+            if undoStack.count > 12 { undoStack.removeFirst() }
+        }
+        notice = ""
+        await refreshHistory()
+    }
+
+    func change(_ update: (inout Configuration) -> Void) {
+        guard busy == nil else { return }
+        var next = config
+        update(&next)
+        Task {
+            do { try await save(next) }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func transfer(_ label: String, action: @escaping @Sendable (Preferences, Configuration) throws -> Configuration?) {
+        guard busy == nil else { return }
+        busy = label + "中…"
+        let previous = config
+        Task {
+            defer { busy = nil }
+            do {
+                if let result = try await Task.detached(operation: { try action(.shared, previous) }).value {
+                    undoStack.removeAll()
+                    config = result
+                    locked = false
+                }
+                await refreshHistory()
+                notice = label + "完成。"
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func binding<T>(_ path: WritableKeyPath<Configuration, T>) -> Binding<T> {
+        Binding(get: { self.config[keyPath: path] }, set: { value in
+            self.change { $0[keyPath: path] = value }
+        })
+    }
+}
+
+enum Page: String, CaseIterable, Identifiable {
+    case menu = "右键菜单", templates = "文件模板", apps = "应用管理", general = "通用设置", backups = "配置管理", about = "关于"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .menu: return "contextualmenu.and.cursorarrow"
+        case .templates: return "doc.on.doc"
+        case .apps: return "square.grid.2x2"
+        case .general: return "gearshape"
+        case .backups: return "clock.arrow.circlepath"
+        case .about: return "info.circle"
+        }
+    }
+    var hint: String {
+        switch self {
+        case .menu: return "调整顺序、分组、图标和显示条件。"
+        case .templates: return "输入常用内容或导入文件，右键即可创建副本。"
+        case .apps: return "选择打开文件或目录的应用。未安装的应用会自动隐藏。"
+        case .general: return "更改自动保存，下次打开右键菜单时生效。"
+        case .backups: return "备份菜单、应用与模板，或从历史记录恢复。"
+        case .about: return ""
+        }
+    }
+}
+
 struct ContentView: View {
-    @State private var extensionEnabled = false
+    @StateObject private var store = MenuStore()
+    @Environment(\.scenePhase) private var phase
+    @State private var enabled = false
+    @State private var page = Page.menu
+    @State private var editing: MenuEntry?
+    @State private var reset = false
+    @State private var preview = true
+    @AppStorage("appearance") private var appearance = "system"
 
     var body: some View {
-        VStack(spacing: 24) {
-            // App Icon area
-            Image(systemName: "contextualmenu.and.cursorarrow")
-                .font(.system(size: 64))
-                .foregroundStyle(.blue)
-
-            Text("MacRight")
-                .font(.largeTitle.bold())
-
-            Text("Finder 右键菜单增强工具")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-
+        HStack(spacing: 0) {
+            sidebar
             Divider()
-
-            // Extension status
-            HStack(spacing: 12) {
-                Image(systemName: extensionEnabled ? "checkmark.circle.fill" : "xmark.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(extensionEnabled ? .green : .red)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(extensionEnabled ? "Finder 扩展已启用" : "Finder 扩展未启用")
-                        .font(.headline)
-                    Text(extensionEnabled ? "右键菜单功能已就绪" : "请在系统设置中启用扩展")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 18) {
+                if page != .about { heading.disabled(store.locked) }
+                if store.locked && page != .backups {
+                    Button("配置异常，前往配置管理") { page = .backups }
+                } else if !store.notice.isEmpty && page != .backups && store.notice.contains("模板") {
+                    Text(store.notice).foregroundStyle(.orange).lineLimit(3)
                 }
-
-                Spacer()
-            }
-            .padding()
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(extensionEnabled ? Color.green.opacity(0.1) : Color.red.opacity(0.1))
-            )
-
-            if !extensionEnabled {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("如何启用：")
-                        .font(.headline)
-
-                    StepView(number: 1, text: "点击下方按钮打开系统设置")
-                    StepView(number: 2, text: "通用 → 登录项与扩展 → 已添加的扩展")
-                    StepView(number: 3, text: "找到 MacRight，启用 Finder 扩展")
+                switch page {
+                case .menu:
+                    MenuWorkspace(editing: $editing, preview: $preview)
+                        .environmentObject(store).disabled(store.locked)
+                case .backups: BackupView().environmentObject(store)
+                case .general: general.disabled(store.locked)
+                case .about: about
+                default:
+                    EntryList(page: page, editing: $editing)
+                        .environmentObject(store).disabled(store.locked)
                 }
-                .padding()
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(Color.blue.opacity(0.05))
-                )
-
-                Button("打开系统设置 - 扩展") {
-                    openExtensionSettings()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
             }
-
-            // Feature list
-            VStack(alignment: .leading, spacing: 8) {
-                Text("功能")
-                    .font(.headline)
-
-                FeatureRow(icon: "doc.badge.plus", title: "新建 Office 文件", description: "右键创建 Word、Excel、PowerPoint")
-                FeatureRow(icon: "terminal", title: "在此打开终端", description: "在当前目录打开 Terminal 或 iTerm")
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .frame(minWidth: 830, minHeight: 600)
+        .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
+        .disabled(store.busy != nil)
+        .overlay(alignment: .bottomTrailing) {
+            if let operation = store.busy {
+                HStack { ProgressView().controlSize(.small); Text(operation) }
+                    .padding(10).background(.regularMaterial, in: Capsule()).padding()
             }
-            .padding()
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.gray.opacity(0.05))
-            )
+        }
+        .onChange(of: store.locked) { if $0 { page = .backups } }
+        .onAppear { refreshStatus() }
+        .onChange(of: phase) { if $0 == .active { refreshStatus() } }
+        .sheet(item: $editing) { item in
+            EntryEditor(entry: item).environmentObject(store)
+        }
+        .alert("无法保存或读取设置", isPresented: Binding(get: { store.error != nil },
+                                                    set: { if !$0 { store.error = nil } })) {
+            Button("好") {}
+        } message: { Text(store.error ?? "") }
+        .alert("恢复默认菜单布局？", isPresented: $reset) {
+            Button("取消", role: .cancel) {}
+            Button("恢复布局", role: .destructive) { store.change { $0.restoreLayout() } }
+        } message: { Text("内置菜单将恢复默认名称、顺序和显示状态。自定义模板和应用会保留，并移回默认分组。重名时自动添加编号。") }
+    }
 
+    private func refreshStatus() { enabled = FIFinderSyncController.isExtensionEnabled }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
+                Text("MacRight+").font(.system(size: 19, weight: .bold))
+            }.padding(.bottom, 22)
+            forPages
             Spacer()
+            Divider().padding(.bottom, 10)
+            Button {
+                FIFinderSyncController.showExtensionManagementInterface()
+            } label: {
+                HStack {
+                    Circle().fill(enabled ? Color.green : .orange).frame(width: 8, height: 8)
+                    Text(enabled ? "扩展已启用" : "启用 Finder 扩展").font(.callout)
+                    Spacer()
+                    Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.secondary)
+                }.padding(.horizontal, 9)
+            }.buttonStyle(.plain).help("打开系统扩展设置")
         }
-        .padding(30)
-        .frame(width: 480, height: 620)
-        .onAppear {
-            checkExtensionStatus()
+        .padding(.horizontal, 14).padding(.vertical, 22)
+        .frame(width: 194)
+        .background(.regularMaterial)
+    }
+
+    private var forPages: some View {
+        ForEach(Page.allCases) { tab in
+            if tab == .general { Divider().padding(.vertical, 10) }
+            Button {
+                page = tab
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: tab.symbol).font(.system(size: 15)).frame(width: 20)
+                    Text(tab.rawValue).fontWeight(page == tab ? .semibold : .regular)
+                    Spacer()
+                }
+                .padding(.horizontal, 11).frame(height: 36)
+                .foregroundStyle(page == tab ? Color.accentColor : .primary)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.accentColor.opacity(page == tab ? 0.13 : 0)))
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
         }
     }
 
-    private func checkExtensionStatus() {
-        // Check if our extension is enabled via pluginkit
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
-        process.arguments = ["-m", "-p", "com.apple.FinderSync"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let output = String(data: data, encoding: .utf8) ?? ""
-            extensionEnabled = output.contains(AppConstants.extensionBundleID)
-        } catch {
-            extensionEnabled = false
-        }
-    }
-
-    private func openExtensionSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.ExtensionsPreferences") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-}
-
-struct StepView: View {
-    let number: Int
-    let text: String
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Text("\(number)")
-                .font(.caption.bold())
-                .frame(width: 22, height: 22)
-                .background(Circle().fill(.blue))
-                .foregroundStyle(.white)
-            Text(text)
-                .font(.body)
-        }
-    }
-}
-
-struct FeatureRow: View {
-    let icon: String
-    let title: String
-    let description: String
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.title3)
-                .frame(width: 28)
-                .foregroundStyle(.blue)
-            VStack(alignment: .leading) {
-                Text(title).font(.body.bold())
-                Text(description).font(.caption).foregroundStyle(.secondary)
+    private var heading: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(page.rawValue).font(.system(size: 23, weight: .bold))
+                Text(page.hint).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            switch page {
+            case .menu:
+                Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                    .disabled(!store.canUndo).help("撤销上次修改").accessibilityLabel("撤销")
+                    .keyboardShortcut("z", modifiers: .command)
+                Button { preview.toggle() } label: {
+                    Label(preview ? "收起预览" : "实时预览", systemImage: "sidebar.right")
+                }
+                Button { editing = MenuEntry(kind: .group, title: "", submenu: true) } label: {
+                    Label("新建分组", systemImage: "plus")
+                }.buttonStyle(.borderedProminent)
+            case .templates:
+                Button { editing = MenuEntry(kind: .template, title: "", parent: defaultParent("files")) } label: {
+                    Label("新建模板", systemImage: "plus")
+                }.buttonStyle(.borderedProminent)
+            case .apps:
+                Button { editing = MenuEntry(kind: .application, title: "", parent: defaultParent("tools")) } label: {
+                    Label("添加应用", systemImage: "plus")
+                }.buttonStyle(.borderedProminent)
+            default: EmptyView()
             }
         }
+    }
+
+    private func defaultParent(_ id: String) -> String {
+        store.config.entry(id) == nil ? "" : id
+    }
+
+    private var general: some View {
+        Form {
+            Section("外观") {
+                Picker("窗口主题", selection: $appearance) {
+                    Text("跟随系统").tag("system")
+                    Text("浅色").tag("light")
+                    Text("深色").tag("dark")
+                }.pickerStyle(.segmented)
+            }
+            Section("文件与菜单") {
+                Toggle("新建后在访达中选中文件", isOn: store.binding(\.selectNewFile))
+                Toggle("显示菜单图标", isOn: store.binding(\.showIcons))
+                Picker("默认终端", selection: store.binding(\.terminal)) {
+                    ForEach(TerminalApp.allCases) { Text($0.displayName).tag($0) }
+                }
+            }
+            Section("Finder 扩展") {
+                LabeledContent("扩展状态", value: enabled ? "已启用" : "未启用")
+                Button("管理系统扩展…") { FIFinderSyncController.showExtensionManagementInterface() }
+            }
+            Section("菜单布局") {
+                Text("恢复菜单顺序、名称和分组，保留自定义模板和应用。").foregroundStyle(.secondary)
+                Button("恢复默认布局…") { reset = true }
+            }
+        }.formStyle(.grouped)
+    }
+
+    private var about: some View {
+        VStack(spacing: 14) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 128, height: 128)
+            Text("MacRight+").font(.largeTitle.bold())
+            Text("版本 " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+                .foregroundStyle(.secondary)
+            Text("构建 " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))
+                .font(.caption).foregroundStyle(.secondary)
+            Text("为访达定制右键菜单").font(.title3)
+            Text("菜单和模板仅保存在这台 Mac 上。关闭主窗口后，仍可使用扩展。")
+                .foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

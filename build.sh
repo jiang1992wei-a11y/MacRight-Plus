@@ -1,15 +1,86 @@
 #!/bin/bash
-set -e
+set -euo pipefail
+
+TARGET=arm64-apple-macosx13.0
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
-SDK_PATH=$(xcrun --sdk macosx --show-sdk-path)
+# 某些 Command Line Tools 缺少新版 SDK 的 SwiftUIMacros 插件。
+# 实际展开 @State，避免仅凭 SDK 版本判断兼容性。
+supports_swiftui() {
+  swiftc -sdk "$1" -target "$TARGET" -typecheck - <<'SWIFT'
+import SwiftUI
+struct Probe: View {
+    @State private var enabled = false
+    var body: some View { Toggle("Test", isOn: $enabled) }
+}
+SWIFT
+}
+
+select_sdk() {
+  local preferred candidate
+  preferred=$(xcrun --sdk macosx --show-sdk-path) || return 1
+  if supports_swiftui "$preferred" 2>/dev/null; then
+    echo "$preferred"
+    return 0
+  fi
+
+  echo "==> Default SDK failed SwiftUI check: $preferred. Trying alternatives..." >&2
+  while IFS= read -r candidate; do
+    [[ -d "$candidate" && ! -L "$candidate" && ! "$candidate" -ef "$preferred" ]] || continue
+    [[ -f "$candidate/SDKSettings.plist" ]] || continue
+    if supports_swiftui "$candidate" 2>/dev/null; then
+      echo "$candidate"
+      return 0
+    fi
+  done < <(printf '%s\n' "$(dirname "$preferred")"/MacOSX[0-9]*.sdk | sort -Vr)
+
+  echo "No compatible macOS SDK found. Check Xcode or Command Line Tools. Default SDK diagnostics:" >&2
+  supports_swiftui "$preferred" >&2 || true
+  return 1
+}
+
+install_macright() {
+  local cache="$HOME/Library/Caches/com.macright.installer"
+  mkdir -p "$cache"
+  /usr/bin/lockf -t 0 "$cache/install.lock" /bin/bash "$PROJECT_DIR/Scripts/install.sh" "$1"
+}
+
+if [[ "${1:-}" == "--rollback" ]]; then
+  install_macright --rollback
+  exit 0
+fi
+
+SDK_PATH=$(select_sdk)
+echo "==> Using SDK: $SDK_PATH"
+SWIFT_FLAGS=(-sdk "$SDK_PATH" -target "$TARGET")
+
+if [[ "${1:-}" == --test ]]; then
+  TMPDIR=${TMPDIR:-/tmp}
+  TEST_DIR=$(mktemp -d "${TMPDIR%/}/MacRightTests.XXXXXX")
+  trap 'rm -rf "$TEST_DIR"' EXIT
+  cp -R "$PROJECT_DIR/FinderSyncExtension/Resources/Templates" "$TEST_DIR/"
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/Shared/Constants.swift" "$PROJECT_DIR/Shared/Preferences.swift" "$PROJECT_DIR/Shared/Backup.swift" "$PROJECT_DIR/Shared/MenuPresentation.swift" "$PROJECT_DIR/FinderSyncExtension/Actions/FileCreator.swift" \
+    "$PROJECT_DIR/Tests/main.swift" -o "$TEST_DIR/test"
+  "$TEST_DIR/test" "$TEST_DIR" "$PROJECT_DIR"
+  bash "$PROJECT_DIR/Tests/install.sh" "$TEST_DIR"
+  exit 0
+fi
+
+VERSION=$(awk '/^MARKETING_VERSION / {print $3}' "$PROJECT_DIR/Version.xcconfig")
+BUILD_NUMBER=$(awk '/^CURRENT_PROJECT_VERSION / {print $3}' "$PROJECT_DIR/Version.xcconfig")
+if [[ -n "${1:-}" ]]; then VERSION=${1#v}; fi
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Invalid version, expected x.y.z and a positive build number" >&2
+  exit 1
+fi
+echo "==> MacRight+ $VERSION ($BUILD_NUMBER)"
 BUILD_DIR="$PROJECT_DIR/build"
-APP_DIR="$BUILD_DIR/MacRight.app/Contents"
-EXT_DIR="$APP_DIR/PlugIns/FinderSyncExtension.appex/Contents"
+APP="$BUILD_DIR/MacRight+.app"
+PLUGIN=Contents/PlugIns/FinderSyncExtension.appex
+APP_DIR="$APP/Contents"
+EXT_DIR="$APP/$PLUGIN/Contents"
 
-echo "==> Cleaning..."
-rm -rf "$BUILD_DIR"
-
+rm -rf "$APP"
 echo "==> Creating bundle structure..."
 mkdir -p "$APP_DIR/MacOS" "$APP_DIR/Resources"
 mkdir -p "$EXT_DIR/MacOS" "$EXT_DIR/Resources/Templates"
@@ -17,146 +88,74 @@ mkdir -p "$EXT_DIR/MacOS" "$EXT_DIR/Resources/Templates"
 HOST_SOURCES=(
   "$PROJECT_DIR/Shared/Constants.swift"
   "$PROJECT_DIR/Shared/Preferences.swift"
+  "$PROJECT_DIR/Shared/Backup.swift"
+  "$PROJECT_DIR/Shared/MenuPresentation.swift"
   "$PROJECT_DIR/MacRight/MacRightApp.swift"
   "$PROJECT_DIR/MacRight/Views/ContentView.swift"
+  "$PROJECT_DIR/MacRight/Views/BackupView.swift"
+  "$PROJECT_DIR/MacRight/Views/MenuWorkspace.swift"
   "$PROJECT_DIR/MacRight/Views/SettingsView.swift"
 )
 
 EXT_SOURCES=(
   "$PROJECT_DIR/Shared/Constants.swift"
   "$PROJECT_DIR/Shared/Preferences.swift"
+  "$PROJECT_DIR/Shared/Backup.swift"
+  "$PROJECT_DIR/Shared/MenuPresentation.swift"
   "$PROJECT_DIR/FinderSyncExtension/FinderSync.swift"
   "$PROJECT_DIR/FinderSyncExtension/Actions/FileCreator.swift"
   "$PROJECT_DIR/FinderSyncExtension/Actions/TerminalLauncher.swift"
   "$PROJECT_DIR/FinderSyncExtension/Actions/CmuxLauncher.swift"
 )
 
-echo "==> Compiling host app (universal binary)..."
-for ARCH in arm64 x86_64; do
-  swiftc \
-    -sdk "$SDK_PATH" \
-    -target ${ARCH}-apple-macosx13.0 \
-    -F "$SDK_PATH/System/Library/Frameworks" \
-    -framework Cocoa -framework FinderSync -framework SwiftUI \
-    -module-name MacRight \
-    -emit-executable \
-    -o "$BUILD_DIR/MacRight_${ARCH}" \
-    -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-    "${HOST_SOURCES[@]}"
-done
-lipo -create "$BUILD_DIR/MacRight_arm64" "$BUILD_DIR/MacRight_x86_64" -output "$APP_DIR/MacOS/MacRight"
-rm "$BUILD_DIR/MacRight_arm64" "$BUILD_DIR/MacRight_x86_64"
-
-echo "==> Compiling Finder Sync Extension (universal binary)..."
-for ARCH in arm64 x86_64; do
-  swiftc \
-    -sdk "$SDK_PATH" \
-    -target ${ARCH}-apple-macosx13.0 \
-    -F "$SDK_PATH/System/Library/Frameworks" \
-    -framework FinderSync -framework Cocoa -framework UniformTypeIdentifiers \
-    -module-name FinderSyncExtension \
-    -emit-executable \
-    -o "$BUILD_DIR/FinderSyncExtension_${ARCH}" \
-    -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-    -Xlinker -rpath -Xlinker @executable_path/../../../../Frameworks \
-    -Xlinker -e -Xlinker _NSExtensionMain \
-    "${EXT_SOURCES[@]}"
-done
-lipo -create "$BUILD_DIR/FinderSyncExtension_arm64" "$BUILD_DIR/FinderSyncExtension_x86_64" -output "$EXT_DIR/MacOS/FinderSyncExtension"
-rm "$BUILD_DIR/FinderSyncExtension_arm64" "$BUILD_DIR/FinderSyncExtension_x86_64"
+echo "==> Compiling MacRight+ and Finder Sync Extension (arm64)..."
+swiftc "${SWIFT_FLAGS[@]}" -O -module-name MacRight -emit-executable \
+  -o "$APP_DIR/MacOS/MacRight" "${HOST_SOURCES[@]}"
+swiftc "${SWIFT_FLAGS[@]}" -O -module-name FinderSyncExtension -emit-executable \
+  -Xlinker -e -Xlinker _NSExtensionMain \
+  -o "$EXT_DIR/MacOS/FinderSyncExtension" "${EXT_SOURCES[@]}"
 
 echo "==> Copying resources..."
-cp "$PROJECT_DIR/FinderSyncExtension/Resources/Templates/blank."* "$EXT_DIR/Resources/Templates/"
+ICONSET="$BUILD_DIR/MacRight.iconset"
+mkdir -p "$ICONSET"
+cp "$PROJECT_DIR/MacRight/Assets.xcassets/AppIcon.appiconset/"*.png "$ICONSET/"
+iconutil -c icns "$ICONSET" -o "$APP_DIR/Resources/AppIcon.icns"
+for ext in docx xlsx pptx; do
+  cp "$PROJECT_DIR/FinderSyncExtension/Resources/Templates/blank.$ext" "$EXT_DIR/Resources/Templates/"
+done
 
-# Host app Info.plist
-cat > "$APP_DIR/Info.plist" << 'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleExecutable</key><string>MacRight</string>
-    <key>CFBundleIdentifier</key><string>com.macright.app</string>
-    <key>CFBundleName</key><string>MacRight</string>
-    <key>CFBundleDisplayName</key><string>MacRight</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>1.0.0</string>
-    <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
-    <key>NSPrincipalClass</key><string>NSApplication</string>
-    <key>NSHighResolutionCapable</key><true/>
-</dict>
-</plist>
-PLIST
-
-# Extension Info.plist
-cat > "$EXT_DIR/Info.plist" << 'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleExecutable</key><string>FinderSyncExtension</string>
-    <key>CFBundleIdentifier</key><string>com.macright.app.FinderSyncExtension</string>
-    <key>CFBundleName</key><string>FinderSyncExtension</string>
-    <key>CFBundleDisplayName</key><string>MacRight Finder Extension</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>1.0.0</string>
-    <key>CFBundlePackageType</key><string>XPC!</string>
-    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
-    <key>NSPrincipalClass</key><string>NSApplication</string>
-    <key>CFBundleSupportedPlatforms</key>
-    <array><string>MacOSX</string></array>
-    <key>NSExtension</key>
-    <dict>
-        <key>NSExtensionAttributes</key><dict/>
-        <key>NSExtensionPointIdentifier</key><string>com.apple.FinderSync</string>
-        <key>NSExtensionPrincipalClass</key><string>FinderSyncExtension.FinderSync</string>
-    </dict>
-</dict>
-</plist>
-PLIST
-
+# 与 Xcode 共用版本配置和 Info.plist。发布标签可覆盖显示版本。
+for target in MacRight FinderSyncExtension; do
+  if [[ $target == MacRight ]]; then
+    plist="$APP_DIR/Info.plist"
+    bundleID=com.macright.app
+  else
+    plist="$EXT_DIR/Info.plist"
+    bundleID=com.macright.app.FinderSyncExtension
+  fi
+  cp "$PROJECT_DIR/$target/Info.plist" "$plist"
+  plutil -replace CFBundleExecutable -string "$target" "$plist"
+  plutil -replace CFBundleIdentifier -string "$bundleID" "$plist"
+  plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$plist"
+  plutil -replace CFBundleShortVersionString -string "$VERSION" "$plist"
+  plutil -insert NSPrincipalClass -string NSApplication "$plist"
+  plutil -insert CFBundleInfoDictionaryVersion -string 6.0 "$plist"
+done
+plutil -insert CFBundleIconFile -string AppIcon.icns "$APP_DIR/Info.plist"
+plutil -insert NSHighResolutionCapable -bool YES "$APP_DIR/Info.plist"
+plutil -insert CFBundleDevelopmentRegion -string en "$EXT_DIR/Info.plist"
+plutil -insert CFBundleSupportedPlatforms -json '["MacOSX"]' "$EXT_DIR/Info.plist"
+plutil -replace NSExtension.NSExtensionPrincipalClass -string FinderSyncExtension.FinderSync "$EXT_DIR/Info.plist"
 echo -n "APPL????" > "$APP_DIR/PkgInfo"
 
-# 如果传入了版本号参数，写入 Info.plist
-VERSION="${1:-}"
-if [ -n "$VERSION" ]; then
-  # 去掉 v 前缀
-  VER="${VERSION#v}"
-  echo "==> Setting version to $VER..."
-  sed -i '' "s|<string>1.0.0</string>|<string>$VER</string>|g" "$APP_DIR/Info.plist"
-  sed -i '' "s|<string>1.0.0</string>|<string>$VER</string>|g" "$EXT_DIR/Info.plist"
-fi
+echo "==> Signing and verifying..."
+codesign --force --sign - --entitlements "$PROJECT_DIR/FinderSyncExtension/FinderSyncExtension.entitlements" "$APP/$PLUGIN"
+codesign --force --sign - --entitlements "$PROJECT_DIR/MacRight/MacRight.entitlements" "$APP"
+codesign --verify --deep --strict "$APP"
 
-echo "==> Signing..."
-codesign --force --sign - --entitlements "$PROJECT_DIR/FinderSyncExtension/FinderSyncExtension.entitlements" "$BUILD_DIR/MacRight.app/Contents/PlugIns/FinderSyncExtension.appex"
-codesign --force --sign - --entitlements "$PROJECT_DIR/MacRight/MacRight.entitlements" "$BUILD_DIR/MacRight.app"
-
-# CI 模式：仅构建签名，不安装到本地
-if [ "${CI:-}" = "true" ]; then
-  echo "==> Done! (CI mode, skip local install)"
+if [[ "${CI:-}" == true ]]; then
+  echo "==> Build verified: $APP"
   exit 0
 fi
 
-echo "==> Installing to /Applications..."
-killall MacRight 2>/dev/null || true
-rm -rf /Applications/MacRight.app
-cp -R "$BUILD_DIR/MacRight.app" /Applications/MacRight.app
-codesign --force --sign - --entitlements "$PROJECT_DIR/FinderSyncExtension/FinderSyncExtension.entitlements" /Applications/MacRight.app/Contents/PlugIns/FinderSyncExtension.appex
-codesign --force --sign - --entitlements "$PROJECT_DIR/MacRight/MacRight.entitlements" /Applications/MacRight.app
-
-echo "==> Cleaning build dir extension to avoid duplicate registration..."
-rm -rf "$BUILD_DIR/MacRight.app/Contents/PlugIns/FinderSyncExtension.appex"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$BUILD_DIR/MacRight.app" 2>/dev/null || true
-
-echo "==> Registering extension..."
-killall pkd 2>/dev/null || true
-sleep 1
-pluginkit -e use -i com.macright.app.FinderSyncExtension 2>/dev/null || true
-
-echo "==> Done! Launching..."
-open /Applications/MacRight.app
-sleep 2
-pluginkit -m -p com.apple.FinderSync 2>/dev/null
+install_macright "$APP"

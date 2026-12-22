@@ -10,22 +10,6 @@ final class CmuxLauncher {
     }
 
     static func open(at directory: URL) {
-        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
-            NSLog("MacRight: cmux not found")
-            return
-        }
-
-        let config = NSWorkspace.OpenConfiguration()
-        config.arguments = []
-
-        NSWorkspace.shared.open(
-            [directory],
-            withApplicationAt: appURL,
-            configuration: config
-        ) { _, error in
-            if let error = error {
-                NSLog("MacRight: Failed to open cmux: \(error.localizedDescription)")
-            }
-        }
+        TerminalLauncher.open(at: directory, bundleID: bundleIdentifier, name: "cmux")
     }
 }

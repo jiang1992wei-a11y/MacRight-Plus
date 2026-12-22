@@ -1,52 +1,279 @@
 import Foundation
 
-enum TerminalApp: String, CaseIterable, Identifiable {
+enum TerminalApp: String, Codable, CaseIterable, Identifiable {
     case terminal = "Terminal"
     case iterm = "iTerm"
 
     var id: String { rawValue }
-
     var bundleIdentifier: String {
-        switch self {
-        case .terminal: return "com.apple.Terminal"
-        case .iterm: return "com.googlecode.iterm2"
-        }
+        self == .terminal ? "com.apple.Terminal" : "com.googlecode.iterm2"
     }
-
-    var displayName: String { rawValue }
+    var displayName: String { self == .terminal ? "Terminal" : "iTerm2" }
 }
 
-final class Preferences {
-    static let shared = Preferences()
+struct MenuEntry: Identifiable, Codable, Equatable {
+    enum Kind: String, Codable { case command, group, template, application }
 
-    private let defaults: UserDefaults
+    var id = UUID().uuidString
+    var kind: Kind = .command
+    var title: String
+    var parent = ""
+    var enabled = true
+    var submenu = false
+    var filename = ""
+    var attachment: UUID?
+    var checksum: Data?
+    var bundleID = ""
+    var useDirectory = false
+    // 可选键保留旧配置和历史包的默认行为。
+    var visibleIn: [MenuScene]?
+    var extensions: [String]?
+    var iconSymbol: String?
+    var iconPNG: Data?
 
-    private init() {
-        defaults = UserDefaults(suiteName: AppConstants.appGroupID) ?? .standard
-    }
-
-    var preferredTerminal: TerminalApp {
-        get {
-            let raw = defaults.string(forKey: "preferredTerminal") ?? TerminalApp.terminal.rawValue
-            return TerminalApp(rawValue: raw) ?? .terminal
+    var symbol: String {
+        switch kind {
+        case .group: return submenu ? "folder.fill" : "rectangle.3.group"
+        case .application: return "app"
+        case .template: return "doc.badge.plus"
+        case .command:
+            switch id {
+            case "copy": return "doc.on.doc"
+            case "terminal", "cmux", "sh": return "terminal"
+            case "vscode", "idea": return "chevron.left.forwardslash.chevron.right"
+            case "xlsx": return "tablecells"
+            case "pptx": return "rectangle.on.rectangle"
+            case "json", "yaml": return "curlybraces"
+            case "sql": return "cylinder"
+            case "custom": return "plus.square"
+            default: return "doc.text"
+            }
         }
-        set {
-            defaults.set(newValue.rawValue, forKey: "preferredTerminal")
+    }
+
+    static func validFilename(_ name: String) -> Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        name != "." && name != ".." && !name.contains("/") && !name.contains(":") &&
+        name.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+}
+
+struct Configuration: Codable, Equatable {
+    static let version = 2
+    var schemaVersion = version
+    var automaticBackup = true
+    var backupLimit = 10
+    var templates: [MenuEntry] { entries.filter { $0.kind == .template } }
+
+    var terminal: TerminalApp = .terminal
+    var selectNewFile = true
+    var showIcons = true
+    var entries: [MenuEntry] = [
+        MenuEntry(id: "copy", title: "复制完整路径"),
+        MenuEntry(id: "files", kind: .group, title: "新建文件"),
+        MenuEntry(id: "txt", title: "新建文本文件", parent: "files"),
+        MenuEntry(id: "docx", title: "新建 Word 文档", parent: "files"),
+        MenuEntry(id: "xlsx", title: "新建 Excel 表格", parent: "files"),
+        MenuEntry(id: "pptx", title: "新建 PowerPoint 演示", parent: "files"),
+        MenuEntry(id: "md", title: "新建 Markdown 文件", parent: "files"),
+        MenuEntry(id: "sh", title: "新建 Shell 脚本", parent: "files"),
+        MenuEntry(id: "sql", title: "新建 SQL 文件", parent: "files"),
+        MenuEntry(id: "json", title: "新建 JSON 文件", parent: "files"),
+        MenuEntry(id: "yaml", title: "新建 YAML 文件", parent: "files"),
+        MenuEntry(id: "custom", title: "新建自定义文件…", parent: "files"),
+        MenuEntry(id: "tools", kind: .group, title: "打开方式"),
+        MenuEntry(id: "vscode", title: "使用 VS Code 打开", parent: "tools"),
+        MenuEntry(id: "idea", title: "使用 IntelliJ IDEA 打开", parent: "tools"),
+        MenuEntry(id: "terminal", title: "在此打开终端", parent: "tools"),
+        MenuEntry(id: "cmux", title: "在此处打开 cmux", parent: "tools")
+    ]
+
+    var groups: [MenuEntry] { entries.filter { $0.kind == .group } }
+
+    func children(_ parent: String) -> [MenuEntry] {
+        entries.filter { $0.parent == parent }
+    }
+
+    func entry(_ id: String) -> MenuEntry? { entries.first { $0.id == id } }
+
+    mutating func put(_ item: MenuEntry) {
+        if let index = entries.firstIndex(where: { $0.id == item.id }) {
+            entries[index] = item
+        } else {
+            entries.append(item)
         }
     }
 
-    var enableDocx: Bool {
-        get { defaults.object(forKey: "enableDocx") as? Bool ?? true }
-        set { defaults.set(newValue, forKey: "enableDocx") }
+    mutating func remove(_ item: MenuEntry) {
+        if item.kind == .command { return }
+        entries.removeAll { $0.id == item.id }
+        for i in entries.indices where entries[i].parent == item.id { entries[i].parent = "" }
     }
 
-    var enableXlsx: Bool {
-        get { defaults.object(forKey: "enableXlsx") as? Bool ?? true }
-        set { defaults.set(newValue, forKey: "enableXlsx") }
+    mutating func reorder(_ siblings: [MenuEntry], in parent: String) {
+        let positions = entries.indices.filter { entries[$0].parent == parent }
+        guard Set(siblings.map(\.id)) == Set(children(parent).map(\.id)),
+              positions.count == siblings.count else { return }
+        for (index, item) in zip(positions, siblings) { entries[index] = item }
     }
 
-    var enablePptx: Bool {
-        get { defaults.object(forKey: "enablePptx") as? Bool ?? true }
-        set { defaults.set(newValue, forKey: "enablePptx") }
+    mutating func restoreLayout() {
+        let custom = entries.filter { $0.kind == .template || $0.kind == .application }
+        entries = Configuration().entries
+        var titles = Set(entries.map(\.title))
+        for var item in custom {
+            let original = item.title
+            var n = 2
+            while !titles.insert(item.title).inserted {
+                item.title = "\(original) \(n)"
+                n += 1
+            }
+            item.parent = item.kind == .template ? "files" : "tools"
+            entries.append(item)
+        }
     }
+
+    func validate() throws {
+        guard schemaVersion == Self.version, [5, 10, 20, 50].contains(backupLimit) else {
+            throw SettingsError("配置版本或备份数量无效。")
+        }
+        let commands = Set(Configuration().entries.filter { $0.kind == .command }.map(\.id))
+        guard Set(entries.filter { $0.kind == .command }.map(\.id)) == commands else {
+            throw SettingsError("内置菜单命令缺失或无效。")
+        }
+        let ids = Set(entries.map(\.id))
+        let names = Set(entries.map(\.title))
+        let parents = Set(groups.map(\.id))
+        guard ids.count == entries.count, names.count == entries.count else {
+            throw SettingsError("菜单名称不能重复。")
+        }
+        for item in entries {
+            guard !item.id.isEmpty, (item.kind == .template || item.attachment == nil),
+                  (item.kind == .command || !commands.contains(item.id)),
+                  (!["tools", "files"].contains(item.id) || item.kind == .group) else {
+                throw SettingsError("菜单类型与标识不匹配。")
+            }
+            if let icon = item.iconPNG, icon.count > 65536 || !icon.starts(with: [137,80,78,71,13,10,26,10]) {
+                throw SettingsError("菜单图标格式无效或超过 64 KB。")
+            }
+            if item.scenes.isEmpty { throw SettingsError("请至少选择一个显示场景。") }
+            guard !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  item.title.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw SettingsError("请填写有效的菜单名称。")
+            }
+            guard item.parent.isEmpty || (item.kind != .group && parents.contains(item.parent)) else {
+                throw SettingsError("请选择有效分组。")
+            }
+            if item.kind == .template && (!MenuEntry.validFilename(item.filename) || item.attachment == nil) {
+                throw SettingsError("请输入文件名和后缀，不能包含路径、冒号或控制字符。")
+            }
+            if item.kind == .application && item.bundleID.isEmpty {
+                throw SettingsError("请选择一个应用程序。")
+            }
+        }
+    }
+}
+
+struct SettingsError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+// 两个进程只共享配置文件。模板内容独立存储，构建右键菜单时不会读取大文件。
+struct Preferences {
+    // 临时签名无法可靠访问 App Group。两个沙盒的 homeDirectoryForCurrentUser 不同。
+    static let shared: Preferences = {
+        guard let home = getpwuid(getuid())?.pointee.pw_dir else { return Preferences(root: nil) }
+        let root = URL(fileURLWithPath: String(cString: home), isDirectory: true)
+            .appendingPathComponent("Library/Application Support/MacRight", isDirectory: true)
+        return Preferences(root: root)
+    }()
+    let root: URL?
+
+    func path(_ name: String) throws -> URL {
+        guard let root else { throw SettingsError("无法访问 MacRight+ 共享目录，请检查应用和扩展的签名。") }
+        return root.appendingPathComponent(name, isDirectory: false)
+    }
+
+    func load() throws -> Configuration {
+        do {
+            let data = try Data(contentsOf: path("Menu-v1.plist"))
+            return try Configuration.decode(data)
+        } catch CocoaError.fileReadNoSuchFile {
+            let old = UserDefaults(suiteName: AppConstants.appGroupID) ?? .standard
+            var config = Configuration()
+            config.terminal = TerminalApp(rawValue: old.string(forKey: "preferredTerminal") ?? "") ?? .terminal
+            for (id, key) in [("docx", "enableDocx"), ("xlsx", "enableXlsx"), ("pptx", "enablePptx")] {
+                if var item = config.entry(id), let enabled = old.object(forKey: key) as? Bool {
+                    item.enabled = enabled
+                    config.put(item)
+                }
+            }
+            return config
+        }
+    }
+
+    func menuConfiguration() throws -> Configuration {
+        do {
+            if !FileManager.default.fileExists(atPath: try live.path),
+               let data = try? Data(contentsOf: path("LastGood.plist")) {
+                return try Configuration.decode(data)
+            }
+            return try load()
+        } catch is SchemaError {
+            throw SchemaError.future
+        } catch {
+            return try Configuration.decode(Data(contentsOf: path("LastGood.plist")))
+        }
+    }
+
+    func template(_ id: UUID) throws -> Data {
+        try Data(contentsOf: path("Template-\(id.uuidString)"), options: .mappedIfSafe)
+    }
+}
+
+enum SchemaError: LocalizedError {
+    case future
+    var errorDescription: String? { "此配置由更新版本创建，请升级 MacRight+。原文件已保留。" }
+}
+
+extension Configuration {
+    // 旧版没有 schemaVersion。只补可选偏好，不捏造丢失的菜单或附件。
+    static func decode(_ data: Data) throws -> Configuration {
+        guard var plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              var rows = plist["entries"] as? [[String: Any]] else { throw SettingsError("菜单配置不完整。") }
+        let version = plist["schemaVersion"] == nil ? 1 : (plist["schemaVersion"] as? Int ?? 0)
+        if version > Self.version { throw SchemaError.future }
+        guard version > 0 else { throw SettingsError("无效的配置版本。") }
+        plist["schemaVersion"] = Self.version
+        let defaults: [String: Any] = ["selectNewFile": true, "showIcons": true, "terminal": "Terminal",
+                                       "automaticBackup": true, "backupLimit": 10]
+        for (key, value) in defaults where plist[key] == nil { plist[key] = value }
+        let entryDefaults: [String: Any] = ["parent": "", "enabled": true, "submenu": false,
+                                            "filename": "", "bundleID": "", "useDirectory": false]
+        for i in rows.indices {
+            for (key, value) in entryDefaults where rows[i][key] == nil { rows[i][key] = value }
+        }
+        plist["entries"] = rows
+        let bytes = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        let config = try PropertyListDecoder().decode(Self.self, from: bytes)
+        try config.validate()
+        return config
+    }
+}
+
+// Finder 会重新构造 NSMenuItem。用数值 tag 映射持久 ID，进程内不复用已删除的路由。
+struct MenuRoutes {
+    private var tags: [String: Int] = [:]
+    private var ids: [Int: String] = [:]
+
+    mutating func tag(for id: String) -> Int {
+        if let tag = tags[id] { return tag }
+        let tag = tags.count + 1
+        tags[id] = tag
+        ids[tag] = id
+        return tag
+    }
+
+    func id(for tag: Int) -> String? { ids[tag] }
 }

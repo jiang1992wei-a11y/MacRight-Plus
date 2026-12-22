@@ -1,132 +1,202 @@
 import Cocoa
 import FinderSync
-import UniformTypeIdentifiers
+import OSLog
 
 class FinderSync: FIFinderSync {
-
     private var refreshTimer: Timer?
+    private var monitored: Set<URL> = []
+    private static let logger = Logger(subsystem: AppConstants.extensionBundleID, category: "Finder")
 
     override init() {
         super.init()
         updateMonitoredDirectories()
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
+                     NSWorkspace.didRenameVolumeNotification] {
+            center.addObserver(self, selector: #selector(volumesChanged(_:)), name: name, object: nil)
+        }
 
-        // 监听卷挂载/卸载事件，动态更新监控目录
-        let nc = NSWorkspace.shared.notificationCenter
-        nc.addObserver(self, selector: #selector(volumesChanged(_:)),
-                       name: NSWorkspace.didMountNotification, object: nil)
-        nc.addObserver(self, selector: #selector(volumesChanged(_:)),
-                       name: NSWorkspace.didUnmountNotification, object: nil)
-
-        // 定时刷新作为 fallback（Finder Sync 扩展中 NSWorkspace 通知可能不可靠）
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
+        // 在扩展漏收卷通知时兜底，允许系统合并唤醒。
+        let timer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
             self?.updateMonitoredDirectories()
         }
+        timer.tolerance = 60
+        refreshTimer = timer
     }
 
-    // MARK: - Volume Monitoring
+    deinit {
+        refreshTimer?.invalidate()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
 
     @objc private func volumesChanged(_ notification: Notification) {
-        NSLog("MacRight: 检测到卷变化，更新监控目录")
-        updateMonitoredDirectories()
+        DispatchQueue.main.async { [weak self] in self?.updateMonitoredDirectories() }
     }
 
     private func updateMonitoredDirectories() {
-        var urls: Set<URL> = [
-            URL(fileURLWithPath: "/"),
-            URL(fileURLWithPath: "/Volumes")
-        ]
-
-        // 显式添加所有已挂载的卷
-        let keys: [URLResourceKey] = [.volumeNameKey, .volumeIsRemovableKey, .volumeIsLocalKey]
-        if let mountedVolumes = FileManager.default.mountedVolumeURLs(
-            includingResourceValuesForKeys: keys,
-            options: []) {
-            for volume in mountedVolumes {
-                urls.insert(volume)
-            }
+        var urls: Set<URL> = [URL(fileURLWithPath: "/"), URL(fileURLWithPath: "/Volumes")]
+        if let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil) {
+            urls.formUnion(volumes)
+        } else if !monitored.isEmpty {
+            return
         }
-
-        NSLog("MacRight: 监控目录 = \(urls.map { $0.path })")
+        guard urls != monitored else { return }
+        monitored = urls
         FIFinderSyncController.default().directoryURLs = urls
     }
 
+    private var config = Configuration()
+    private var routes = MenuRoutes()
+    private let copies = DispatchQueue(label: "com.macright.templateCopies", qos: .userInitiated)
+
     override func menu(for menuKind: FIMenuKind) -> NSMenu {
         let menu = NSMenu(title: "")
-        let prefs = Preferences.shared
-
-        menu.addItem(NSMenuItem(title: "新建文本文件", action: #selector(createTxt(_:)), keyEquivalent: ""))
-        if prefs.enableDocx {
-            menu.addItem(NSMenuItem(title: "新建 Word 文档", action: #selector(createDocx(_:)), keyEquivalent: ""))
-        }
-        if prefs.enableXlsx {
-            menu.addItem(NSMenuItem(title: "新建 Excel 表格", action: #selector(createXlsx(_:)), keyEquivalent: ""))
-        }
-        if prefs.enablePptx {
-            menu.addItem(NSMenuItem(title: "新建 PowerPoint 演示", action: #selector(createPptx(_:)), keyEquivalent: ""))
-        }
-        menu.addItem(NSMenuItem(title: "在此打开终端", action: #selector(openTerminal(_:)), keyEquivalent: ""))
-        if CmuxLauncher.isInstalled {
-            menu.addItem(NSMenuItem(title: "在此处打开 cmux", action: #selector(openCmux(_:)), keyEquivalent: ""))
+        do {
+            config = try Preferences.shared.menuConfiguration()
+        } catch {
+            Self.logger.error("无法读取共享配置")
         }
 
+        let onItems = menuKind == .contextualMenuForItems
+        let selection = onItems ? FIFinderSyncController.default().selectedItemURLs() ?? [] : []
+        let context = MenuContext(selection: selection)
+        let selector = onItems ? #selector(runSelection(_:)) : #selector(runContainer(_:))
+        func add(_ entry: MenuEntry, to parent: NSMenu) -> NSMenuItem {
+            let item = parent.addItem(withTitle: entry.title, action: selector, keyEquivalent: "")
+            item.tag = routes.tag(for: entry.id)
+            if config.showIcons { item.image = entry.image(config.terminal) }
+            return item
+        }
+
+        for block in config.menuBlocks(context) {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            let target: NSMenu
+            if block.nested, let group = block.group {
+                let parent = add(group, to: menu)
+                parent.action = nil
+                target = NSMenu(title: group.title)
+                parent.submenu = target
+            } else { target = menu }
+            for child in block.items { _ = add(child, to: target) }
+        }
         return menu
     }
 
-    // MARK: - Target Directory
+    @objc private func runSelection(_ item: NSMenuItem) {
+        perform(item, urls: FIFinderSyncController.default().selectedItemURLs() ?? [], onItems: true)
+    }
 
-    private var targetDirectory: URL? {
-        // targetedURL() returns the directory shown in the current Finder window
-        let targeted = FIFinderSyncController.default().targetedURL()
-        NSLog("MacRight: targetedURL = \(targeted?.path ?? "nil")")
+    @objc private func runContainer(_ item: NSMenuItem) {
+        perform(item, urls: [FIFinderSyncController.default().targetedURL()].compactMap { $0 })
+    }
 
-        // If user right-clicked on a folder, use that folder
-        if let items = FIFinderSyncController.default().selectedItemURLs() {
-            NSLog("MacRight: selectedItems = \(items.map { $0.path })")
-            for item in items {
-                var isDir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: item.path, isDirectory: &isDir), isDir.boolValue {
-                    return item
+    private func perform(_ item: NSMenuItem, urls: [URL], onItems: Bool = false) {
+        let context = MenuContext(selection: onItems ? urls : [])
+        guard let id = routes.id(for: item.tag), let entry = config.entry(id), entry.matches(context),
+              config.entry(entry.parent)?.matches(context) != false else {
+            Self.reportFailure("菜单已更新", message: "请重新打开右键菜单。")
+            return
+        }
+        if entry.id == "copy" { copyPaths(urls); return }
+        if entry.kind == .application || entry.id == "vscode" || entry.id == "idea" {
+            guard !urls.isEmpty, urls.allSatisfy({ $0.isFileURL }), let application = entry.application(config.terminal) else {
+                Self.reportFailure("无法打开所选项目", message: "请确认应用和文件仍然可用。")
+                return
+            }
+            var seen = Set<URL>()
+            let targets = urls.map { entry.useDirectory && !MenuContext.isFolder($0) ? $0.deletingLastPathComponent() : $0 }
+                .filter { seen.insert($0).inserted }
+            TerminalLauncher.open(targets, with: application, name: entry.title)
+            return
+        }
+        guard urls.count == 1, let target = urls.first, target.isFileURL else {
+            Self.reportFailure("无法确定目标", message: "请在单个项目或窗口空白处右键操作。")
+            return
+        }
+
+        do {
+            let values = try target.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            let dir = values.isDirectory == true && values.isPackage != true ? target : target.deletingLastPathComponent()
+            switch entry.id {
+            case "terminal": TerminalLauncher.open(at: dir, using: config.terminal)
+            case "cmux": CmuxLauncher.open(at: dir)
+            case "custom": promptForFile(in: dir, select: config.selectNewFile)
+            default:
+                let file: URL
+                if let id = entry.attachment {
+                    let select = config.selectNewFile
+                    let access = dir.startAccessingSecurityScopedResource()
+                    copies.async {
+                        defer { if access { dir.stopAccessingSecurityScopedResource() } }
+                        do {
+                            let source = try Preferences.shared.attachment(id)
+                            let created = try FileCreator.copyTemplate(entry, source: source, in: dir)
+                            if select { DispatchQueue.main.async { NSWorkspace.shared.activateFileViewerSelecting([created]) } }
+                        } catch {
+                            Self.reportFailure("创建模板文件失败", message: error.localizedDescription)
+                        }
+                    }
+                    return
+                } else if let type = FileType(rawValue: entry.id) {
+                    file = try FileCreator.createFile(type: type, in: dir)
+                } else {
+                    throw SettingsError("未找到菜单对应的操作。")
                 }
+                if config.selectNewFile { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+            }
+        } catch {
+            Self.reportFailure("操作失败", message: error.localizedDescription)
+        }
+    }
+
+    static func reportFailure(_ title: String, message: String) {
+        logger.error("\(title, privacy: .public)")
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            alert.messageText = "MacRight+ · \(title)"
+            alert.informativeText = message
+            alert.addButton(withTitle: "好")
+            alert.window.level = .floating
+            alert.window.orderFrontRegardless()
+            alert.runModal()
+        }
+    }
+
+    private func promptForFile(in directory: URL, select: Bool) {
+        DispatchQueue.main.async {
+            let prompt = NSAlert()
+            prompt.messageText = "新建自定义文件"
+            prompt.informativeText = "在“\(directory.lastPathComponent)”中创建空文件。重名时自动添加编号。"
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 26))
+            field.placeholderString = "例如 README.md 或 .env"
+            field.setAccessibilityLabel("文件名")
+            prompt.accessoryView = field
+            prompt.addButton(withTitle: "创建")
+            prompt.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+            let window = prompt.window
+            window.initialFirstResponder = field
+            window.level = .floating
+            NSRunningApplication.current.activate(options: [.activateIgnoringOtherApps])
+            window.makeKeyAndOrderFront(nil)
+            guard prompt.runModal() == .alertFirstButtonReturn else { return }
+            do {
+                let file = try FileCreator.createFile(named: field.stringValue, in: directory)
+                if select { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+            } catch {
+                Self.reportFailure("新建文件失败", message: error.localizedDescription)
             }
         }
-        return targeted
     }
 
-    // MARK: - Actions
-
-    @objc func createTxt(_ sender: AnyObject?) {
-        NSLog("MacRight: createTxt called!")
-        guard let dir = targetDirectory else { NSLog("MacRight: no target dir"); return }
-        FileCreator.createFile(type: .txt, in: dir)
-    }
-
-    @objc func createDocx(_ sender: AnyObject?) {
-        NSLog("MacRight: createDocx called!")
-        guard let dir = targetDirectory else { NSLog("MacRight: no target dir"); return }
-        FileCreator.createFile(type: .docx, in: dir)
-    }
-
-    @objc func createXlsx(_ sender: AnyObject?) {
-        NSLog("MacRight: createXlsx called!")
-        guard let dir = targetDirectory else { NSLog("MacRight: no target dir"); return }
-        FileCreator.createFile(type: .xlsx, in: dir)
-    }
-
-    @objc func createPptx(_ sender: AnyObject?) {
-        NSLog("MacRight: createPptx called!")
-        guard let dir = targetDirectory else { NSLog("MacRight: no target dir"); return }
-        FileCreator.createFile(type: .pptx, in: dir)
-    }
-
-    @objc func openTerminal(_ sender: AnyObject?) {
-        NSLog("MacRight: openTerminal called!")
-        guard let dir = targetDirectory else { NSLog("MacRight: no target dir"); return }
-        TerminalLauncher.open(at: dir, using: Preferences.shared.preferredTerminal)
-    }
-
-    @objc func openCmux(_ sender: AnyObject?) {
-        NSLog("MacRight: openCmux called!")
-        guard let dir = targetDirectory else { NSLog("MacRight: no target dir"); return }
-        CmuxLauncher.open(at: dir)
+    private func copyPaths(_ urls: [URL]) {
+        guard !urls.isEmpty, urls.allSatisfy({ $0.isFileURL }) else {
+            Self.reportFailure("复制失败", message: "无法读取所选路径。")
+            return
+        }
+        let board = NSPasteboard.general
+        board.clearContents()
+        if !board.setString(urls.map { $0.path }.joined(separator: "\n"), forType: .string) {
+            Self.reportFailure("复制失败", message: "无法写入剪贴板，请重试。")
+        }
     }
 }

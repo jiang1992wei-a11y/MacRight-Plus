@@ -1,4 +1,4 @@
-# MacRight 开发手册
+# MacRight+ 开发手册
 
 > 本手册面向 macOS 开发初学者，从零开始讲解如何搭建环境、理解代码、构建调试、添加功能、打包分发。
 
@@ -27,10 +27,10 @@
 
 macOS App Extension 是一种**独立于宿主 App 运行的小程序**，由系统按需加载。它不能单独分发，必须嵌入在一个宿主 App（Host App）内。
 
-MacRight 的架构：
+MacRight+ 的架构：
 
 ```
-MacRight.app（宿主 App）
+MacRight+.app（宿主 App）
   └── Contents/PlugIns/
         └── FinderSyncExtension.appex（Finder 扩展）
 ```
@@ -45,7 +45,7 @@ Apple 提供了 `FinderSync` 框架，允许第三方 App 在 Finder 中：
 - 在文件/文件夹上叠加标记图标（badge）
 - 添加工具栏按钮
 
-MacRight 只使用了**右键菜单**功能。
+MacRight+ 只使用了**右键菜单**功能。
 
 ### 1.3 宿主 App 与扩展的关系
 
@@ -55,7 +55,7 @@ MacRight 只使用了**右键菜单**功能。
 | UI 框架 | SwiftUI | AppKit（NSMenu） |
 | 生命周期 | 用户控制 | 系统管理，随 Finder 启动/停止 |
 | 文件访问 | 沙盒内 | 沙盒内，但可访问 Finder 当前目录 |
-| 通信方式 | App Group 共享 UserDefaults | App Group 共享 UserDefaults |
+| 通信方式 | 本地配置文件 | 本地配置文件 |
 
 ### 1.4 关键术语
 
@@ -110,7 +110,7 @@ xcrun --sdk macosx --show-sdk-path
 brew install xcodegen
 
 # 在项目根目录生成 .xcodeproj
-cd /path/to/mac-right
+cd /path/to/MacRight-Plus
 xcodegen generate
 ```
 
@@ -118,7 +118,7 @@ xcodegen generate
 
 ```bash
 git clone <项目地址>
-cd mac-right
+cd MacRight-Plus
 ```
 
 ### 2.5 生成模板文件
@@ -139,7 +139,7 @@ python3 Scripts/create_templates.py
 ## 3. 项目结构详解
 
 ```
-mac-right/
+MacRight-Plus/
 ├── build.sh                                # 一键构建脚本（核心！）
 ├── project.yml                             # xcodegen 配置（可选，用于生成 Xcode 项目）
 │
@@ -242,25 +242,14 @@ let item = NSMenuItem(title: "新建文件", action: #selector(create(_:)), keyE
 
 **原因**：Finder Sync Extension 的菜单项由 Finder 进程管理。设置 `target = self` 会破坏 Finder 内部的消息路由机制（responder chain）。
 
-#### 不要使用子菜单
+#### 分组展示
 
-macOS Sequoia (15.x) 上，Finder Sync Extension 的子菜单行为异常——父菜单会在子菜单展开前消失。这是系统级 bug/限制，没有已知的解决方案。
-
-```swift
-// ❌ 不要使用子菜单
-let submenu = NSMenu()
-submenu.addItem(...)
-parentItem.submenu = submenu
-
-// ✅ 使用扁平菜单
-menu.addItem(NSMenuItem(title: "新建文本文件", action: #selector(createTxt(_:)), keyEquivalent: ""))
-menu.addItem(NSMenuItem(title: "新建 Word 文档", action: #selector(createDocx(_:)), keyEquivalent: ""))
-```
+支持一级菜单和单层子菜单。若系统提前关闭子菜单，切换该组到平铺。
 
 #### 扩展进程由系统管理
 
 - 不要依赖实例变量保存持久状态（扩展随时可能被终止/重启）
-- 需要持久化的数据应使用 UserDefaults（通过 App Group）
+- 菜单和模板通过 Preferences 持久化到应用专用目录
 
 ---
 
@@ -269,29 +258,29 @@ menu.addItem(NSMenuItem(title: "新建 Word 文档", action: #selector(createDoc
 ### 5.1 一键构建（推荐）
 
 ```bash
-cd /path/to/mac-right
+cd /path/to/MacRight-Plus
 ./build.sh
 ```
 
 `build.sh` 会依次执行：
 
-1. **清理** — 删除上次的 `build/` 目录
+1. **清理** — 检测兼容 SDK，删除上次的 `build/MacRight+.app`
 2. **创建 Bundle 结构** — 按照 macOS App 规范创建目录
-3. **编译宿主 App** — 用 `swiftc` 编译 MacRight 目标
+3. **编译宿主 App** — 用 `swiftc` 编译 MacRight+ 目标
 4. **编译扩展** — 用 `swiftc` 编译 FinderSyncExtension 目标
 5. **复制资源** — 将模板文件复制到扩展 Bundle
 6. **生成 Info.plist** — 写入 Bundle 元数据
 7. **代码签名** — 用 ad-hoc 签名
 8. **安装** — 复制到 `/Applications/`
 9. **注册扩展** — 用 `pluginkit` 激活
-10. **启动 App** — 自动打开 MacRight.app
+10. **启动 App** — 自动打开 MacRight+.app
 
 ### 5.2 构建产物结构
 
-构建后 `/Applications/MacRight.app` 的内部结构：
+构建后 `/Applications/MacRight+.app` 的内部结构：
 
 ```
-MacRight.app/
+MacRight+.app/
 └── Contents/
     ├── Info.plist              # App 元数据
     ├── PkgInfo                 # "APPL????"
@@ -338,14 +327,14 @@ swiftc \
 
 ### 5.4 首次运行后的操作
 
-构建完成后，需要在系统设置中手动启用扩展：
+如果安装后仍未启用扩展，请在系统设置中手动启用。
 
 1. 打开 **系统设置**
 2. 进入 **通用** → **登录项与扩展**
 3. 点击 **已添加的扩展**
-4. 找到 **MacRight**，勾选 **Finder 扩展**
+4. 找到 **MacRight+**，勾选 **Finder 扩展**
 
-或者在 MacRight 宿主 App 中点击"打开系统设置 - 扩展"按钮。
+或者在 MacRight+ 宿主 App 中点击"打开系统设置 - 扩展"按钮。
 
 ---
 
@@ -356,8 +345,8 @@ swiftc \
 扩展代码中的 `NSLog()` 输出可以通过以下方式查看：
 
 ```bash
-# 实时查看所有 MacRight 相关日志
-log stream --predicate 'process == "FinderSyncExtension" OR eventMessage CONTAINS "MacRight"' --level debug
+# 实时查看所有 MacRight+ 相关日志
+log stream --predicate 'process == "FinderSyncExtension" OR subsystem == "com.macright.app.FinderSyncExtension"' --level debug
 ```
 
 按 `Ctrl+C` 停止。
@@ -376,15 +365,8 @@ pluginkit -m -p com.apple.FinderSync
 如果扩展不生效，尝试：
 
 ```bash
-# 杀掉缓存进程
-killall pkd
-sleep 1
-
-# 重新启用
+pluginkit -a /Applications/MacRight+.app/Contents/PlugIns/FinderSyncExtension.appex
 pluginkit -e use -i com.macright.app.FinderSyncExtension
-
-# 重启 Finder
-killall Finder
 ```
 
 ### 6.4 检查扩展进程是否在运行
@@ -411,18 +393,18 @@ ps aux | grep FinderSyncExtension
 pluginkit -m -p com.apple.FinderSync
 
 # 实时日志
-log stream --predicate 'eventMessage CONTAINS "MacRight"'
+log stream --predicate 'subsystem == "com.macright.app.FinderSyncExtension"'
 
 # 检查 App 签名
-codesign -dvv /Applications/MacRight.app
-codesign -dvv /Applications/MacRight.app/Contents/PlugIns/FinderSyncExtension.appex
+codesign -dvv /Applications/MacRight+.app
+codesign -dvv /Applications/MacRight+.app/Contents/PlugIns/FinderSyncExtension.appex
 
 # 检查 Entitlements
-codesign -d --entitlements - /Applications/MacRight.app/Contents/PlugIns/FinderSyncExtension.appex
+codesign -d --entitlements - /Applications/MacRight+.app/Contents/PlugIns/FinderSyncExtension.appex
 
 # 查看 App Bundle 内容
-ls -la /Applications/MacRight.app/Contents/
-ls -la /Applications/MacRight.app/Contents/PlugIns/FinderSyncExtension.appex/Contents/
+ls -la /Applications/MacRight+.app/Contents/
+ls -la /Applications/MacRight+.app/Contents/PlugIns/FinderSyncExtension.appex/Contents/
 
 # 重启 Finder
 killall Finder
@@ -441,114 +423,27 @@ enum AppConstants {
 }
 ```
 
-- `appGroupID`：App Group 标识符，宿主 App 和扩展共享数据的"频道"
+- `appGroupID`：旧版偏好迁移使用的 App Group 标识符
 - `extensionBundleID`：扩展的 Bundle Identifier，用于检查扩展是否启用
 
 ### 7.2 Shared/Preferences.swift
 
-偏好设置管理类，核心设计：
-
-```swift
-final class Preferences {
-    static let shared = Preferences()   // 单例模式
-
-    private let defaults: UserDefaults
-
-    private init() {
-        // 使用 App Group 的 UserDefaults（非标准 UserDefaults）
-        // 这样宿主 App 写入的设置，扩展也能读到
-        defaults = UserDefaults(suiteName: AppConstants.appGroupID) ?? .standard
-    }
-
-    var preferredTerminal: TerminalApp { get/set }
-    var enableDocx: Bool { get/set }
-    var enableXlsx: Bool { get/set }
-    var enablePptx: Bool { get/set }
-}
-```
-
-**关键点**：
-- 使用 `UserDefaults(suiteName:)` 而非 `UserDefaults.standard`
-- 这是因为宿主 App 和扩展是**不同进程**，各自有独立的 `.standard`
-- App Group 的 UserDefaults 是共享的，两边都能读写
+`Configuration` 维护开关、默认终端、内置命令和自定义项目。`Preferences` 负责加载、校验和原子保存。Shared/Backup.swift 实现历史记录、恢复、流式归档与检查。配置与模板分别存储，见 [架构说明](ARCHITECTURE.md)。
 
 ### 7.3 FinderSyncExtension/FinderSync.swift
 
-这是整个项目最核心的文件。
-
-**初始化：**
-```swift
-override init() {
-    super.init()
-    // 告诉系统：我们要监听整个文件系统的右键事件
-    FIFinderSyncController.default().directoryURLs = [URL(fileURLWithPath: "/")]
-}
-```
-
-**菜单构建：**
-```swift
-override func menu(for menuKind: FIMenuKind) -> NSMenu {
-    let menu = NSMenu(title: "")
-    let prefs = Preferences.shared
-
-    // 始终显示"新建文本文件"
-    menu.addItem(NSMenuItem(title: "新建文本文件",
-                            action: #selector(createTxt(_:)),
-                            keyEquivalent: ""))
-
-    // 根据用户设置决定是否显示 Office 文件选项
-    if prefs.enableDocx {
-        menu.addItem(NSMenuItem(title: "新建 Word 文档",
-                                action: #selector(createDocx(_:)),
-                                keyEquivalent: ""))
-    }
-    // ... xlsx, pptx 类似
-
-    menu.addItem(NSMenuItem(title: "在此打开终端",
-                            action: #selector(openTerminal(_:)),
-                            keyEquivalent: ""))
-    return menu
-}
-```
-
-**获取目标目录：**
-```swift
-private var targetDirectory: URL? {
-    let targeted = FIFinderSyncController.default().targetedURL()
-
-    // 如果用户右键点击了一个文件夹，则在该文件夹内创建文件
-    if let items = FIFinderSyncController.default().selectedItemURLs() {
-        for item in items {
-            var isDir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: item.path, isDirectory: &isDir),
-               isDir.boolValue {
-                return item
-            }
-        }
-    }
-    // 否则在当前 Finder 窗口显示的目录中创建
-    return targeted
-}
-```
-
-**响应菜单点击：**
-```swift
-@objc func createTxt(_ sender: AnyObject?) {
-    guard let dir = targetDirectory else { return }
-    FileCreator.createFile(type: .txt, in: dir)
-}
-```
+打开菜单时读取最新配置并过滤隐藏项、缺失的应用和空分组。平铺分组之间插入分隔线，子菜单使用 NSMenu。空白处取当前目录，单选按操作选择文件或目录，多选仅显示复制完整路径。
 
 ### 7.4 FinderSyncExtension/Actions/FileCreator.swift
 
 **FileType 枚举：**
 ```swift
 enum FileType: String, CaseIterable {
-    case txt, docx, xlsx, pptx
+    case txt, docx, xlsx, pptx, md, sh, sql, json, yaml
 
     var templateName: String { "blank" }         // 所有模板都叫 blank
     var fileExtension: String { rawValue }        // 用 rawValue 作文件后缀
-    var needsTemplate: Bool { self != .txt }      // txt 不需要模板
+    var needsTemplate: Bool { [.docx, .xlsx, .pptx].contains(self) }
 
     var defaultFileName: String {
         switch self {
@@ -556,36 +451,19 @@ enum FileType: String, CaseIterable {
         case .docx: return "未命名文档.docx"
         case .xlsx: return "未命名表格.xlsx"
         case .pptx: return "未命名演示.pptx"
+        case .md:   return "未命名文档.md"
+        case .sh:   return "未命名脚本.sh"
+        case .sql:  return "未命名查询.sql"
+        case .json: return "未命名数据.json"
+        case .yaml: return "未命名配置.yaml"
         }
     }
 }
 ```
 
-**创建文件的三级 fallback：**
+使用 `Data.write(to:options: .withoutOverwriting)` 排他写入。仅在文件已存在时增加编号重试，其他错误通过 `throw` 交给扩展显示。
 
-```
-尝试 1: Data.write(to:options:.atomic)
-  ↓ 失败
-尝试 2: FileManager.default.createFile(atPath:contents:)
-  ↓ 失败
-尝试 3: /bin/cp 命令行复制
-```
-
-为什么需要多个 fallback？因为在沙盒环境下，不同的文件写入 API 在不同目录下的权限表现不同。
-
-**文件名去重：**
-```swift
-private static func uniqueURL(for name: String, in directory: URL) -> URL {
-    var candidate = directory.appendingPathComponent(name)
-    var counter = 2
-    while fileManager.fileExists(atPath: candidate.path) {
-        let newName = "\(nameWithoutExt) \(counter).\(ext)"  // "未命名文档 2.docx"
-        candidate = directory.appendingPathComponent(newName)
-        counter += 1
-    }
-    return candidate
-}
-```
+运行 `./build.sh --test` 可验证并发创建、原文件及符号链接保护、目录和模板缺失。
 
 ### 7.5 FinderSyncExtension/Actions/TerminalLauncher.swift
 
@@ -605,126 +483,29 @@ static func open(at directory: URL, using app: TerminalApp) {
 
 ### 7.6 MacRight/MacRightApp.swift
 
-```swift
-@main
-struct MacRightApp: App {
-    var body: some Scene {
-        WindowGroup { ContentView() }
-            .windowResizability(.contentSize)   // 窗口大小跟随内容
-
-        Settings { SettingsView() }             // Cmd+, 打开设置
-    }
-}
-```
+单窗口承载全部设置，Cmd+, 可重新打开窗口。
 
 ### 7.7 MacRight/Views/ContentView.swift
 
-关键功能：
-- **检测扩展状态**：通过运行 `pluginkit -m -p com.apple.FinderSync` 检查输出中是否包含我们的 Bundle ID
-- **引导启用**：显示步骤说明和"打开系统设置"按钮
-- **深度链接**：`x-apple.systempreferences:com.apple.ExtensionsPreferences` 直接打开系统设置的扩展页面
+侧栏切换菜单、模板、应用、通用设置和关于。MenuStore 在保存成功后发布新配置。窗口重新激活时核对扩展启用状态。
 
 ### 7.8 MacRight/Views/SettingsView.swift
 
-SwiftUI 表单，使用 `@State` + `onChange` 同步到 `Preferences.shared`：
+EntryList 提供同级排序、开关、分组模式、编辑及移除。EntryEditor 编辑菜单名称、所属分组、模板和目标应用。导入的非文本内容保留原始字节。
 
-```swift
-Toggle("Word 文档 (.docx)", isOn: $enableDocx)
-    .onChange(of: enableDocx) { newValue in
-        Preferences.shared.enableDocx = newValue
-    }
-```
+### 7.9 MacRight/Views/BackupView.swift
 
-**注意**：使用的是 macOS 13 兼容的 `onChange(of:) { newValue in }` API，而非 macOS 14+ 的 `onChange(of:initial:_:)`。
-
----
+配置管理通过 MenuStore 在后台执行导入、导出和恢复。归档格式为 MRPK0001、8 位十六进制清单长度、32 字节 SHA-256、二进制 plist 和模板序列。各模板以 16 位十六进制长度开头，校验值保存在清单。导入时分配新的 UUID，仅使用程序生成的路径。校验用于检测损坏，不能证明来源可信。
 
 ## 8. 常见开发任务
 
 ### 8.1 添加新的文件类型
 
-以添加 Markdown (.md) 文件为例：
-
-**第一步：修改 FileType 枚举**（`FileCreator.swift`）
-
-```swift
-enum FileType: String, CaseIterable {
-    case txt
-    case md        // 新增
-    case docx
-    case xlsx
-    case pptx
-
-    var needsTemplate: Bool {
-        switch self {
-        case .txt, .md: return false   // md 也不需要模板
-        default: return true
-        }
-    }
-
-    var defaultFileName: String {
-        switch self {
-        // ...
-        case .md: return "未命名文档.md"    // 新增
-        // ...
-        }
-    }
-}
-```
-
-**第二步：在 FinderSync.swift 中添加菜单项和 action**
-
-```swift
-// 在 menu(for:) 中添加
-menu.addItem(NSMenuItem(title: "新建 Markdown 文件",
-                        action: #selector(createMd(_:)),
-                        keyEquivalent: ""))
-
-// 添加 action 方法
-@objc func createMd(_ sender: AnyObject?) {
-    guard let dir = targetDirectory else { return }
-    FileCreator.createFile(type: .md, in: dir)
-}
-```
-
-**第三步：如果需要偏好设置控制**（可选）
-
-在 `Preferences.swift` 中添加：
-```swift
-var enableMd: Bool {
-    get { defaults.object(forKey: "enableMd") as? Bool ?? true }
-    set { defaults.set(newValue, forKey: "enableMd") }
-}
-```
-
-在 `SettingsView.swift` 中添加 Toggle。
-在 `FinderSync.swift` 的 `menu(for:)` 中用 `if prefs.enableMd { ... }` 包裹。
-
-**第四步：如果新文件类型需要模板**
-
-1. 在 `FinderSyncExtension/Resources/Templates/` 下放入模板文件 `blank.md`
-2. 确保 `FileType.needsTemplate` 对该类型返回 `true`
-3. 在 `build.sh` 中确认模板复制命令覆盖到新文件
+在 FileType 中定义后缀、初始内容及名称，并在 Configuration 的默认菜单加入对应 ID。若需内置模板，更新资源目录及 build.sh。注意迁移已保存的用户配置。运行 `./build.sh --test`。
 
 ### 8.2 添加新的菜单功能
 
-以添加"复制当前路径"为例：
-
-```swift
-// FinderSync.swift
-
-// 1. 在 menu(for:) 中添加菜单项
-menu.addItem(NSMenuItem(title: "复制当前路径",
-                        action: #selector(copyPath(_:)),
-                        keyEquivalent: ""))
-
-// 2. 添加 action 方法
-@objc func copyPath(_ sender: AnyObject?) {
-    guard let dir = targetDirectory else { return }
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(dir.path, forType: .string)
-}
-```
+新增命令使用固定 ID，由 FinderSync.perform 分发。多选命令需要同步调整 available 的过滤规则。校验菜单名称唯一，避免改名后执行错误命令。
 
 ### 8.3 修改默认文件名
 
@@ -762,19 +543,9 @@ enum TerminalApp: String, CaseIterable, Identifiable {
 
 无需修改 `TerminalLauncher.swift`——它通过 `bundleIdentifier` 通用地打开任何终端 App。
 
-### 8.5 修改构建目标架构
+### 8.5 构建目标架构
 
-当前 `build.sh` 编译为 `arm64`（Apple Silicon）。如果需要支持 Intel Mac：
-
-```bash
-# 改为 Universal Binary（同时支持 arm64 + x86_64）
--target arm64-apple-macosx13.0
-# 改为：
--target x86_64-apple-macosx13.0   # 只支持 Intel
-# 或者编译两次然后用 lipo 合并
-```
-
----
+仅支持 Apple Silicon。脚本、Xcode 工程及发布检查统一使用 arm64。运行 `CI=true ./build.sh` 可只构建和验签。
 
 ## 9. App Sandbox 与权限
 
@@ -856,10 +627,10 @@ defer {
 
 ```bash
 # 创建 DMG
-hdiutil create -volname "MacRight" \
-    -srcfolder /Applications/MacRight.app \
+hdiutil create -volname "MacRight+" \
+    -srcfolder /Applications/MacRight+.app \
     -ov -format UDZO \
-    MacRight.dmg
+    MacRight-Plus.dmg
 ```
 
 ### 10.3 正式分发（需要 Apple Developer 账号）
@@ -875,46 +646,46 @@ hdiutil create -volname "MacRight" \
 # 替换 ad-hoc 签名为 Developer ID
 codesign --force --sign "Developer ID Application: Your Name (TEAMID)" \
     --entitlements FinderSyncExtension/FinderSyncExtension.entitlements \
-    /Applications/MacRight.app/Contents/PlugIns/FinderSyncExtension.appex
+    /Applications/MacRight+.app/Contents/PlugIns/FinderSyncExtension.appex
 
 codesign --force --sign "Developer ID Application: Your Name (TEAMID)" \
     --entitlements MacRight/MacRight.entitlements \
-    /Applications/MacRight.app
+    /Applications/MacRight+.app
 ```
 
 **3. 公证（Notarization）**
 ```bash
 # 打包为 zip
-ditto -c -k --keepParent /Applications/MacRight.app MacRight.zip
+ditto -c -k --keepParent /Applications/MacRight+.app MacRight-Plus.zip
 
 # 提交公证
-xcrun notarytool submit MacRight.zip \
+xcrun notarytool submit MacRight-Plus.zip \
     --apple-id "your@email.com" \
     --team-id "TEAMID" \
     --password "app-specific-password" \
     --wait
 
 # 装订公证票据
-xcrun stapler staple /Applications/MacRight.app
+xcrun stapler staple /Applications/MacRight+.app
 ```
 
 **4. 制作 DMG**
 ```bash
-hdiutil create -volname "MacRight" \
-    -srcfolder /Applications/MacRight.app \
+hdiutil create -volname "MacRight+" \
+    -srcfolder /Applications/MacRight+.app \
     -ov -format UDZO \
-    MacRight.dmg
+    MacRight-Plus.dmg
 
 # 公证 DMG
-xcrun notarytool submit MacRight.dmg --apple-id ... --team-id ... --password ... --wait
-xcrun stapler staple MacRight.dmg
+xcrun notarytool submit MacRight-Plus.dmg --apple-id ... --team-id ... --password ... --wait
+xcrun stapler staple MacRight-Plus.dmg
 ```
 
 ---
 
 ## 11. 常见问题与排错
 
-### Q1: 右键菜单中看不到 MacRight 的菜单项
+### Q1: 右键菜单中看不到 MacRight+ 的菜单项
 
 **排查步骤：**
 
@@ -924,13 +695,11 @@ pluginkit -m -p com.apple.FinderSync
 # 应该能看到 com.macright.app.FinderSyncExtension
 
 # 2. 如果看不到，检查 App 是否在 /Applications
-ls /Applications/MacRight.app
+ls /Applications/MacRight+.app
 
 # 3. 重新注册
-killall pkd
-sleep 1
+pluginkit -a /Applications/MacRight+.app/Contents/PlugIns/FinderSyncExtension.appex
 pluginkit -e use -i com.macright.app.FinderSyncExtension
-killall Finder
 
 # 4. 检查系统设置中是否启用了扩展
 # 系统设置 → 通用 → 登录项与扩展 → 已添加的扩展 → MacRight
@@ -948,7 +717,7 @@ item.target = self  // 删掉这行！
 **其他原因：**
 ```bash
 # 查看日志确认 action 是否被调用
-log stream --predicate 'eventMessage CONTAINS "MacRight"'
+log stream --predicate 'subsystem == "com.macright.app.FinderSyncExtension"'
 # 然后在 Finder 中右键点击菜单项
 ```
 
@@ -956,7 +725,7 @@ log stream --predicate 'eventMessage CONTAINS "MacRight"'
 
 检查日志中的错误信息：
 ```bash
-log stream --predicate 'eventMessage CONTAINS "MacRight"'
+log stream --predicate 'subsystem == "com.macright.app.FinderSyncExtension"'
 ```
 
 常见情况：
@@ -988,19 +757,20 @@ sudo xcode-select --switch /Applications/Xcode.app
 
 ### Q6: 菜单项重复出现
 
-可能是 `build/` 目录和 `/Applications/` 中同时存在 App。`build.sh` 已经在安装后删除 build 目录中的 `.appex`，但如果你手动编译过，可能需要：
+查看扩展的注册路径，确认启用的是安装副本。保留开发副本中的扩展，以维持签名有效。
 
 ```bash
-rm -rf build/
-killall pkd
-killall Finder
+pluginkit -mAv -i com.macright.app.FinderSyncExtension
+pluginkit -r "$PWD/build/MacRight+.app/Contents/PlugIns/FinderSyncExtension.appex"
+pluginkit -a /Applications/MacRight+.app/Contents/PlugIns/FinderSyncExtension.appex
+pluginkit -e use -i com.macright.app.FinderSyncExtension
 ```
 
 ### Q7: 模板文件找不到（Office 文件创建失败）
 
 ```bash
 # 检查模板是否存在于 App Bundle 内
-ls /Applications/MacRight.app/Contents/PlugIns/FinderSyncExtension.appex/Contents/Resources/Templates/
+ls /Applications/MacRight+.app/Contents/PlugIns/FinderSyncExtension.appex/Contents/Resources/Templates/
 # 应该能看到 blank.docx, blank.xlsx, blank.pptx
 ```
 
@@ -1013,7 +783,7 @@ python3 Scripts/create_templates.py
 ### Q8: 其他人下载后无法打开
 
 ad-hoc 签名的 App 会被 Gatekeeper 阻止。用户需要：
-1. 右键点击 MacRight.app → "打开"
+1. 右键点击 MacRight+.app → "打开"
 2. 在弹出的对话框中点击"打开"
 
 正式解决方案是使用 Developer ID 签名 + 公证（见第 10 节）。
@@ -1044,7 +814,7 @@ MyApp.app/
 |------|------|------|
 | `CFBundleExecutable` | 可执行文件名 | `MacRight` |
 | `CFBundleIdentifier` | Bundle ID | `com.macright.app` |
-| `CFBundleName` | 显示名称 | `MacRight` |
+| `CFBundleName` | 显示名称 | `MacRight+` |
 | `CFBundleVersion` | 内部版本号 | `1` |
 | `CFBundleShortVersionString` | 对外版本号 | `1.0.0` |
 | `CFBundlePackageType` | 包类型 | `APPL`（App）/ `XPC!`（扩展）|
@@ -1098,7 +868,7 @@ swiftc -o output file.swift             # 编译单个文件
 swiftc -framework Cocoa file.swift      # 链接框架
 
 # App 管理
-open /Applications/MacRight.app         # 打开 App
+open /Applications/MacRight+.app         # 打开 App
 killall MacRight                        # 终止 App 进程
 killall Finder                          # 重启 Finder
 
@@ -1132,7 +902,7 @@ vim FinderSyncExtension/FinderSync.swift
 # 3. 在 Finder 中右键测试
 
 # 4. 查看日志（如果有问题）
-log stream --predicate 'eventMessage CONTAINS "MacRight"'
+log stream --predicate 'subsystem == "com.macright.app.FinderSyncExtension"'
 ```
 
 ### 添加新功能的 checklist

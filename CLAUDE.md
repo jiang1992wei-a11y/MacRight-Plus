@@ -1,8 +1,8 @@
-# CLAUDE.md — MacRight 项目指南
+# CLAUDE.md — MacRight+ 项目指南
 
 ## 项目概述
 
-MacRight 是一个 macOS Finder 右键菜单扩展应用，功能：
+MacRight+ 是一个 macOS Finder 右键菜单扩展应用，功能：
 - 在当前目录新建 txt / docx / xlsx / pptx 文件
 - 在当前目录打开终端（Terminal.app / iTerm2）
 
