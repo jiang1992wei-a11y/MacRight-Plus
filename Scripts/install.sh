@@ -33,13 +33,18 @@ detach_extension() {
 
 activate() {
   pluginkit -a "$DEST/$PLUGIN"
-  pluginkit -e use -i "$ID"
   open "$DEST"
   local attempt registration
   for attempt in {1..12}; do
     sleep 1
     registration=$(pluginkit -mv -i "$ID" || true)
-    if [[ "$registration" == "+"*"$DEST/$PLUGIN"* ]] && pgrep -f '^/Applications/MacRight[+]?[.]app/Contents/MacOS/MacRight( |$)' >/dev/null; then
+    # 注册和应用启动都是异步的。过早启用可能在记录更新后仍为停用。
+    [[ "$registration" == *"$DEST/$PLUGIN"* ]] || continue
+    if [[ "$registration" != "+"* ]]; then
+      case "$attempt" in
+        1|2|4|8|11) pluginkit -e use -i "$ID" || true ;;
+      esac
+    elif pgrep -f '^/Applications/MacRight[+]?[.]app/Contents/MacOS/MacRight( |$)' >/dev/null; then
       return 0
     fi
   done

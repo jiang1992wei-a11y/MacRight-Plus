@@ -4,15 +4,29 @@ import OSLog
 
 class FinderSync: FIFinderSync {
     private var refreshTimer: Timer?
-    private var monitored: Set<URL> = []
+    private static let baseDirectories: Set<URL> = [
+        URL(fileURLWithPath: "/", isDirectory: true),
+        URL(fileURLWithPath: "/Volumes", isDirectory: true)
+    ]
+    private var monitored = FinderSync.baseDirectories
+    private let started = ProcessInfo.processInfo.systemUptime
+    private var firstMenu = true
+    private var scanRunning = false
+    private var rescan = false
+    private lazy var cache = MenuCache()
+    private var config: Configuration { cache.config }
     private static let logger = Logger(subsystem: AppConstants.extensionBundleID, category: "Finder")
 
     override init() {
         super.init()
+        FIFinderSyncController.default().directoryURLs = monitored
+        let elapsed = (ProcessInfo.processInfo.systemUptime - started) * 1000
+        Self.logger.notice("base directories registered ms=\(elapsed, privacy: .public)")
+        DispatchQueue.main.async { [weak self] in self?.cache.prime() }
         updateMonitoredDirectories()
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
-                     NSWorkspace.didRenameVolumeNotification] {
+                     NSWorkspace.didRenameVolumeNotification, NSWorkspace.didWakeNotification] {
             center.addObserver(self, selector: #selector(volumesChanged(_:)), name: name, object: nil)
         }
 
@@ -30,54 +44,52 @@ class FinderSync: FIFinderSync {
     }
 
     @objc private func volumesChanged(_ notification: Notification) {
-        DispatchQueue.main.async { [weak self] in self?.updateMonitoredDirectories() }
+        DispatchQueue.main.async { [weak self] in
+            self?.updateMonitoredDirectories()
+            self?.cache.refreshApplications()
+        }
     }
 
     private func updateMonitoredDirectories() {
-        var urls: Set<URL> = [URL(fileURLWithPath: "/"), URL(fileURLWithPath: "/Volumes")]
-        if let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil) {
-            urls.formUnion(volumes)
-        } else if !monitored.isEmpty {
-            return
+        guard !scanRunning else { rescan = true; return }
+        scanRunning = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.scanRunning = false
+                if let volumes {
+                    let urls = Self.baseDirectories.union(volumes)
+                    if self.monitored != urls {
+                        self.monitored = urls
+                        FIFinderSyncController.default().directoryURLs = urls
+                    }
+                }
+                if self.rescan {
+                    self.rescan = false
+                    self.updateMonitoredDirectories()
+                }
+            }
         }
-        guard urls != monitored else { return }
-        monitored = urls
-        FIFinderSyncController.default().directoryURLs = urls
     }
 
-    private var config = Configuration()
-    private var routes = MenuRoutes()
     private let copies = DispatchQueue(label: "com.macright.templateCopies", qos: .userInitiated)
 
     override func menu(for menuKind: FIMenuKind) -> NSMenu {
-        let menu = NSMenu(title: "")
-        do {
-            config = try Preferences.shared.menuConfiguration()
-        } catch {
-            Self.logger.error("无法读取共享配置")
-        }
-
+        let request = ProcessInfo.processInfo.systemUptime
         let onItems = menuKind == .contextualMenuForItems
         let selection = onItems ? FIFinderSyncController.default().selectedItemURLs() ?? [] : []
         let context = MenuContext(selection: selection)
         let selector = onItems ? #selector(runSelection(_:)) : #selector(runContainer(_:))
-        func add(_ entry: MenuEntry, to parent: NSMenu) -> NSMenuItem {
-            let item = parent.addItem(withTitle: entry.title, action: selector, keyEquivalent: "")
-            item.tag = routes.tag(for: entry.id)
-            if config.showIcons { item.image = entry.image(config.terminal) }
-            return item
-        }
-
-        for block in config.menuBlocks(context) {
-            if !menu.items.isEmpty { menu.addItem(.separator()) }
-            let target: NSMenu
-            if block.nested, let group = block.group {
-                let parent = add(group, to: menu)
-                parent.action = nil
-                target = NSMenu(title: group.title)
-                parent.submenu = target
-            } else { target = menu }
-            for child in block.items { _ = add(child, to: target) }
+        let menu = cache.menu(context, action: selector)
+        let elapsed = (ProcessInfo.processInfo.systemUptime - request) * 1000
+        if firstMenu || elapsed >= 50 {
+            let age = (request - started) * 1000
+            let ready = cache.ready
+            let first = firstMenu
+            let count = menu.numberOfItems
+            Self.logger.notice("menu first=\(first, privacy: .public) ready=\(ready, privacy: .public) age_ms=\(age, privacy: .public) build_ms=\(elapsed, privacy: .public) items=\(count, privacy: .public)")
+            firstMenu = false
         }
         return menu
     }
@@ -92,7 +104,7 @@ class FinderSync: FIFinderSync {
 
     private func perform(_ item: NSMenuItem, urls: [URL], onItems: Bool = false) {
         let context = MenuContext(selection: onItems ? urls : [])
-        guard let id = routes.id(for: item.tag), let entry = config.entry(id), entry.matches(context),
+        guard let entry = cache.entry(for: item.tag), entry.matches(context),
               config.entry(entry.parent)?.matches(context) != false else {
             Self.reportFailure("菜单已更新", message: "请重新打开右键菜单。")
             return

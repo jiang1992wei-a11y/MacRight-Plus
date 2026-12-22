@@ -158,30 +158,15 @@ MacRight-Plus/
 
 这是整个项目最核心的文件，继承自 `FIFinderSync`。
 
-**生命周期**：
-- 扩展进程由 macOS 系统管理，不是常驻运行
-- 用户在 Finder 中右键时，系统按需启动扩展进程
-- 空闲一段时间后系统自动终止
+Finder 启动时由系统加载 Finder Sync 扩展。打开或保存文件的对话框也可能有独立实例。每个实例自行预热，不依赖 MacRight+ 主窗口或登录项。
 
-**关键方法**：
+1. 在初始化时先注册 `/` 和 `/Volumes`，再从后台枚举挂载卷。挂载、卸载、改名及唤醒会触发更新。保留十分钟兜底检查。
+2. 主队列预先生成一次基础菜单，触发 AppKit 初始化。后台查询已安装应用和图标，先发布可用应用，再发布图标。查询尚未完成时仍可使用基础命令；应用入口可能稍后才出现。
+3. `MenuCache.swift` 监听配置目录并以文件号、修改时间和大小兜底检测原子替换。每次右键按当前选择生成独立菜单，复用已解析配置、路由和图标。卷变化、唤醒及距离上次查询超过一分钟后的下一次菜单请求会触发后台刷新。
+4. 用以下命令查看初始化、预热、首次菜单和慢菜单（至少 50 ms）的记录。按进程号区分多个扩展实例。日志仅包含耗时、状态和数量。`age_ms` 是从初始化到菜单回调的间隔，包括用户等待时间；`build_ms` 只度量扩展构建菜单的耗时，不包含访达展示和进程间通信。
 
-```
-init()
-  └── 监控根目录和挂载卷，响应卷挂载、卸载、改名事件，每 10 分钟兜底检查
-
-menu(for: FIMenuKind) -> NSMenu
-  └── 构建右键菜单项，每次右键都会调用
-  └── 返回的 NSMenu 中的项目会被 Finder 插入到右键菜单中
-
-createTxt/Docx/Xlsx/Pptx(_ sender:)
-  └── 菜单项的 action 方法，Finder 通过 responder chain 调用
-
-openTerminal(_ sender:)
-  └── 打开终端 action
-
-targetDirectory -> URL?
-  └── 确定文件创建的目标目录
-  └── 空白处使用当前目录，单个文件夹使用其自身，文件和应用包使用父目录，多选时仅提供逐行复制路径
+```sh
+/usr/bin/log show --last 30m --style compact --predicate 'subsystem == "com.macright.app.FinderSyncExtension"'
 ```
 
 **关于 Action 路由**：

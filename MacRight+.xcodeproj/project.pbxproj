@@ -27,6 +27,7 @@
 		DB8888888888888888888882 /* Backup.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB8888888888888888888880 /* Backup.swift */; };
 		DF8888888888888888888882 /* MenuPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF8888888888888888888880 /* MenuPresentation.swift */; };
 		FF778BE52E051E4B91544235 /* FinderSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5C921E55AA255723ECF14A3 /* FinderSync.swift */; };
+		C724415FA396487FBAF71B2D /* MenuCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3D5CF08F2EC4A6DA67C893B /* MenuCache.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -71,6 +72,7 @@
 		DE8888888888888888888880 /* MenuWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuWorkspace.swift; sourceTree = "<group>"; };
 		9C7368633F7852A505D8DA1E /* FinderSyncExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = FinderSyncExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C5C921E55AA255723ECF14A3 /* FinderSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderSync.swift; sourceTree = "<group>"; };
+		A3D5CF08F2EC4A6DA67C893B /* MenuCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuCache.swift; sourceTree = "<group>"; };
 		C96F54CAFBF9218035FECCCA /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		CC79FE2C6DA5A6C4245A24F9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		F3411A4C0A522F25D8B8CAB4 /* Constants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Constants.swift; sourceTree = "<group>"; };
@@ -126,6 +128,7 @@
 			isa = PBXGroup;
 			children = (
 				C5C921E55AA255723ECF14A3 /* FinderSync.swift */,
+				A3D5CF08F2EC4A6DA67C893B /* MenuCache.swift */,
 				F450E63D5D615BC7C7DB830E /* FinderSyncExtension.entitlements */,
 				CC79FE2C6DA5A6C4245A24F9 /* Info.plist */,
 				FBC0E7FA1BB28315C9EB7C8A /* Actions */,
@@ -279,6 +282,7 @@
 				2A84783325A8275E62C01166 /* FileCreator.swift in Sources */,
 				AF3425E50000000000000001 /* CmuxLauncher.swift in Sources */,
 				FF778BE52E051E4B91544235 /* FinderSync.swift in Sources */,
+				C724415FA396487FBAF71B2D /* MenuCache.swift in Sources */,
 				E766220A90ACD294ED1E6E0B /* Preferences.swift in Sources */,
 				DB8888888888888888888882 /* Backup.swift in Sources */,
 				DF8888888888888888888882 /* MenuPresentation.swift in Sources */,

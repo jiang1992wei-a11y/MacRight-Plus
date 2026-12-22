@@ -10,6 +10,30 @@ mkdir -p "$STATE" "$1/Source.app"
 echo next > "$1/Source.app/version"
 stop_macright() { :; }
 sleep() { :; }
+# 模拟注册延迟和首次启用未生效，必须等到安装路径下的记录真正变为 +。
+(
+  open() { :; }
+  pgrep() { return 0; }
+  pluginkit() {
+    case "$1" in
+      -mv)
+        if [[ ! -f "$STATE/registered" ]]; then
+          touch "$STATE/registered"
+        elif [[ -f "$STATE/retried" ]]; then
+          echo "+ $ID $DEST/$PLUGIN"
+        else
+          echo "- $ID $DEST/$PLUGIN"
+        fi ;;
+      -e)
+        [[ -f "$STATE/registered" ]] || exit 1
+        if [[ -f "$STATE/requested" ]]; then touch "$STATE/retried"; fi
+        touch "$STATE/requested" ;;
+    esac
+  }
+  activate
+  [[ -f "$STATE/retried" ]]
+)
+echo 'PASS: delayed extension registration and enable retry'
 pluginkit() { echo "$*" >> "$STATE/commands"; }
 plutil() { echo com.macright.app; }
 verify_bundle() { test -f "$1/version"; }

@@ -59,7 +59,7 @@ if [[ "${1:-}" == --test ]]; then
   TEST_DIR=$(mktemp -d "${TMPDIR%/}/MacRightTests.XXXXXX")
   trap 'rm -rf "$TEST_DIR"' EXIT
   cp -R "$PROJECT_DIR/FinderSyncExtension/Resources/Templates" "$TEST_DIR/"
-  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/Shared/Constants.swift" "$PROJECT_DIR/Shared/Preferences.swift" "$PROJECT_DIR/Shared/Backup.swift" "$PROJECT_DIR/Shared/MenuPresentation.swift" "$PROJECT_DIR/FinderSyncExtension/Actions/FileCreator.swift" \
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/Shared/Constants.swift" "$PROJECT_DIR/Shared/Preferences.swift" "$PROJECT_DIR/Shared/Backup.swift" "$PROJECT_DIR/Shared/MenuPresentation.swift" "$PROJECT_DIR/FinderSyncExtension/MenuCache.swift" "$PROJECT_DIR/FinderSyncExtension/Actions/FileCreator.swift" \
     "$PROJECT_DIR/Tests/main.swift" -o "$TEST_DIR/test"
   "$TEST_DIR/test" "$TEST_DIR" "$PROJECT_DIR"
   bash "$PROJECT_DIR/Tests/install.sh" "$TEST_DIR"
@@ -103,6 +103,7 @@ EXT_SOURCES=(
   "$PROJECT_DIR/Shared/Backup.swift"
   "$PROJECT_DIR/Shared/MenuPresentation.swift"
   "$PROJECT_DIR/FinderSyncExtension/FinderSync.swift"
+  "$PROJECT_DIR/FinderSyncExtension/MenuCache.swift"
   "$PROJECT_DIR/FinderSyncExtension/Actions/FileCreator.swift"
   "$PROJECT_DIR/FinderSyncExtension/Actions/TerminalLauncher.swift"
   "$PROJECT_DIR/FinderSyncExtension/Actions/CmuxLauncher.swift"

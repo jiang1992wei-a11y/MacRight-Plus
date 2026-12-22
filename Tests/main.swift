@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -299,3 +300,55 @@ func phaseFive() throws {
     print("PASS: six preview scenes, multi-file filtering, app visibility, group moves, icon and rule round-trip")
 }
 try phaseFive()
+
+// 在全新缓存上触发首次菜单，不能依赖主程序运行或资源队列先完成。
+func menuCacheTests() throws {
+    let folder = root.appendingPathComponent("cold-menu")
+    let prefs = Preferences(root: folder)
+    let initial = try prefs.startup().0
+    var settings = Configuration()
+    settings.put(MenuEntry(id: "files", kind: .group, title: "文件", submenu: true))
+    settings.put(MenuEntry(id: "txt", title: "冷启动文本", parent: "files"))
+    settings.put(MenuEntry(kind: .application, title: "不存在的应用", bundleID: "invalid.macright.absent"))
+    settings = try prefs.save(settings, replacing: initial)
+    let cache = MenuCache(preferences: prefs)
+    func menu() -> NSMenu { cache.menu(MenuContext(scene: .background), action: nil) }
+    func waitFor(_ condition: () -> Bool) {
+        let end = Date().addingTimeInterval(5)
+        while !condition() && Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        require(condition(), "菜单资源或配置监听未就绪")
+    }
+    let first = menu()
+    guard let textItem = first.item(withTitle: "文件")?.submenu?.item(withTitle: "冷启动文本") else {
+        fatalError("首次菜单缺少新建文本")
+    }
+    require(!cache.ready && cache.entry(for: textItem.tag)?.id == "txt")
+    cache.prime()
+    waitFor { cache.ready }
+    let warmed = menu()
+    require(first !== warmed)
+    require(warmed.item(withTitle: "不存在的应用") == nil)
+    require(warmed.item(withTitle: "文件")?.submenu?.item(withTitle: "冷启动文本")?.image != nil)
+    let expected = settings.menuBlocks(MenuContext(scene: .background)).flatMap(\.items).map(\.title)
+    let actual = warmed.items.filter { !$0.isSeparatorItem }.flatMap { $0.submenu?.items ?? [$0] }.map(\.title)
+    require(actual == expected)
+    var updated = settings
+    updated.showIcons = false
+    updated.put(MenuEntry(id: "txt", title: "配置更新后", parent: "files"))
+    updated = try prefs.save(updated, replacing: settings)
+    // 不运行事件循环，直接右键，验证原子替换文件的兜底检测。
+    let changed = menu().item(withTitle: "文件")?.submenu?.item(withTitle: "配置更新后")
+    require(changed?.tag == textItem.tag && changed?.image == nil)
+    require(textItem.title == "冷启动文本")
+    var latest = updated
+    latest.put(MenuEntry(id: "txt", title: "配置更新后", parent: "files", enabled: false))
+    latest = try prefs.save(latest, replacing: updated)
+    waitFor { cache.config == latest && cache.ready }
+    require(menu().item(withTitle: "文件")?.submenu?.item(withTitle: "配置更新后") == nil)
+    require(menu().items.allSatisfy { $0.image == nil })
+    require(cache.menu(MenuContext(scene: .files), action: nil).items.map(\.title) == ["复制完整路径"])
+    print("PASS: cold menu, prewarm, fresh instances, stable tags, settings watcher, immediate reload and cache invalidation")
+}
+try menuCacheTests()
