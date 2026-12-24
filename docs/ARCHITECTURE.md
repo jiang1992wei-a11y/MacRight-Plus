@@ -169,6 +169,10 @@ Finder 启动时由系统加载 Finder Sync 扩展。打开或保存文件的对
 /usr/bin/log show --last 30m --style compact --predicate 'subsystem == "com.macright.app.FinderSyncExtension"'
 ```
 
+**外置卷与侧边栏**
+
+只注册 `/Volumes` 在本机无法覆盖外置 APFS 卷。因此保留挂载卷的异步注册，宿主 `MacRight/Info.plist` 在 `CFBundleIcons.CFBundlePrimaryIcon` 下声明应用图标 `AppIcon` 和系统侧边栏符号 `externaldrive`。不要向卷写入自定义图标。验证时分别检查选中和未选中状态、卷根菜单、深层目录文件创建及冷启动日志。
+
 **关于 Action 路由**：
 Finder Sync 扩展的菜单项 **不能** 设置 `item.target = self`。Finder 通过自己的 responder chain 将 action 分发到 FIFinderSync 子类。设置了 target 反而会导致 action 无法触发。
 

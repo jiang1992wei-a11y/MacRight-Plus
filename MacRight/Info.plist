@@ -12,6 +12,17 @@
     <string>MacRight+</string>
     <key>CFBundleDisplayName</key>
     <string>MacRight+</string>
+    <!-- Finder Sync 监控的卷在侧边栏使用系统外置盘符号，主应用仍使用 AppIcon。 -->
+    <key>CFBundleIcons</key>
+    <dict>
+        <key>CFBundlePrimaryIcon</key>
+        <dict>
+            <key>CFBundleIconFile</key>
+            <string>AppIcon</string>
+            <key>CFBundleSymbolName</key>
+            <string>externaldrive</string>
+        </dict>
+    </dict>
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>CFBundleShortVersionString</key>

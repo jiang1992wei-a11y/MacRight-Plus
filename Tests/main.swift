@@ -352,3 +352,17 @@ func menuCacheTests() throws {
     print("PASS: cold menu, prewarm, fresh instances, stable tags, settings watcher, immediate reload and cache invalidation")
 }
 try menuCacheTests()
+
+// Finder Sync 需要直接注册外置卷，主程序须为受监控的根目录提供系统侧边栏符号。
+func sidebarIconTest() throws {
+    let project = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+    let data = try Data(contentsOf: project.appendingPathComponent("MacRight/Info.plist"))
+    let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    let icons = plist?["CFBundleIcons"] as? [String: Any]
+    let primary = icons?["CFBundlePrimaryIcon"] as? [String: Any]
+    require(primary?["CFBundleIconFile"] as? String == "AppIcon")
+    require(primary?["CFBundleSymbolName"] as? String == "externaldrive")
+    require(NSImage(systemSymbolName: "externaldrive", accessibilityDescription: nil) != nil)
+    print("PASS: host app icon and system external drive sidebar symbol")
+}
+try sidebarIconTest()
