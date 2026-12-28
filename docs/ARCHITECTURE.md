@@ -194,6 +194,8 @@ Finder Sync 扩展的菜单项 **不能** 设置 `item.target = self`。Finder �
 
 用户也可输入单个自定义文件名创建空文件。成功后通过 `activateFileViewerSelecting` 在访达中选中新文件。使用 `.withoutOverwriting` 排他写入，重名时从 2 开始追加编号并重试。其他错误由扩展弹窗说明，日志仅记录错误类别。
 
+“新建同级文件夹”只用于项目右键菜单。程序取所选项目的共同直接父目录，在其中创建一个空的“未命名文件夹”。选中文件夹时也在它旁边创建。多选跨目录时隐藏该命令。创建使用 `withIntermediateDirectories: false`，与文件共用重名编号和自动选中设置。
+
 **模板文件**：
 - 内置于扩展 Bundle 的 `Resources/Templates/` 目录
 - 由 `Scripts/create_templates.py` 一次性生成
@@ -224,6 +226,7 @@ open(at: directory, using: app)
 主程序和扩展使用 `~/Library/Application Support/MacRight/`。主程序的沙盒读写例外仅覆盖此目录。首次未找到配置时，尝试从旧 App Group 偏好读取终端和三个 Office 开关。
 
 - `Menu-v1.plist` 保存有序菜单项、所属分组、开关和终端偏好。内置项使用固定 ID，自定义项使用 UUID。扩展用 NSMenuItem.tag 映射持久 ID，分发不依赖名称。文件名保持兼容，schemaVersion 标记配置格式。
+- 读取 v1、v2 配置及历史备份时补入 `newFolder` 命令，保留原有顺序和开关。正常的 v2 配置在首次编辑前保持原样，首次写入 v3 时将原件保存在 `Preserved/`。旧版应用无法直接读取 v3 配置。
 - `Template-<UUID>` 保存模板字节。先写新副本，再原子替换配置，历史记录引用独立的 Vault 副本。最后一个引用消失后，Retired 记录清理起点，至少 24 小时后才回收。
 - 扩展在打开菜单时读取配置，仅在执行模板命令时读取内容。应用按 Bundle ID 解析，找不到时不显示。
 

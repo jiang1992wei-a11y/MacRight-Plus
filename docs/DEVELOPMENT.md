@@ -432,7 +432,7 @@ enum AppConstants {
 
 ### 7.3 FinderSyncExtension/FinderSync.swift
 
-打开菜单时读取最新配置并过滤隐藏项、缺失的应用和空分组。平铺分组之间插入分隔线，子菜单使用 NSMenu。空白处取当前目录，单选按操作选择文件或目录，多选仅显示复制完整路径。
+打开菜单时读取最新配置并过滤隐藏项、缺失的应用和空分组。平铺分组之间插入分隔线，子菜单使用 NSMenu。空白处取当前目录，单选按操作选择文件或目录。多选默认支持复制完整路径，若项目有共同的直接父目录，还可新建同级文件夹。
 
 ### 7.4 FinderSyncExtension/Actions/FileCreator.swift
 

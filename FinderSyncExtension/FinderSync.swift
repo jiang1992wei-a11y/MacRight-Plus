@@ -110,6 +110,19 @@ class FinderSync: FIFinderSync {
             return
         }
         if entry.id == "copy" { copyPaths(urls); return }
+        if entry.id == "newFolder" {
+            guard let directory = context.siblingDirectory else {
+                Self.reportFailure("无法新建文件夹", message: "请在同一目录中选择文件或文件夹。")
+                return
+            }
+            do {
+                let folder = try FileCreator.createFolder(in: directory)
+                if config.selectNewFile { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+            } catch {
+                Self.reportFailure("新建文件夹失败", message: error.localizedDescription)
+            }
+            return
+        }
         if entry.kind == .application || entry.id == "vscode" || entry.id == "idea" {
             guard !urls.isEmpty, urls.allSatisfy({ $0.isFileURL }), let application = entry.application(config.terminal) else {
                 Self.reportFailure("无法打开所选项目", message: "请确认应用和文件仍然可用。")

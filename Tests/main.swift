@@ -133,6 +133,80 @@ func mustFail(_ action: () throws -> Void) {
     do { try action(); fatalError("Unexpected success") } catch {}
 }
 
+func siblingFolderTests() throws {
+    let parent = root.appendingPathComponent("满屏 列表", isDirectory: true)
+    let folder = parent.appendingPathComponent("未命名文件夹", isDirectory: true)
+    let file = parent.appendingPathComponent("未命名文件夹 2", isDirectory: false)
+    let link = parent.appendingPathComponent("未命名文件夹 3", isDirectory: false)
+    try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    try marker.write(to: file)
+    try manager.createSymbolicLink(at: link, withDestinationURL: directory)
+    let command = MenuEntry.newFolder
+    for urls in [[file], [folder], [link], [file, folder, link]] {
+        let context = MenuContext(selection: urls)
+        require(command.matches(context) && context.siblingDirectory?.path == parent.path)
+    }
+    for urls in [[], [file, original], [folder, folder.appendingPathComponent("child")],
+                 [URL(fileURLWithPath: "/")], [URL(fileURLWithPath: "/Volumes/Drive", isDirectory: true)],
+                 [URL(string: "https://example.org/item")!]] {
+        let context = MenuContext(selection: urls)
+        require(!command.matches(context) && context.siblingDirectory == nil)
+    }
+    DispatchQueue.concurrentPerform(iterations: 12) { _ in
+        do {
+            let created = try FileCreator.createFolder(in: parent)
+            require(created.hasDirectoryPath)
+        } catch { fatalError("Concurrent folder creation failed: \(error)") }
+    }
+    let items = try manager.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
+    require(items.count == 15)
+    for n in 4...15 {
+        let created = parent.appendingPathComponent("未命名文件夹 \(n)")
+        try require(manager.contentsOfDirectory(atPath: created.path).isEmpty)
+    }
+    try require(manager.contentsOfDirectory(atPath: folder.path).isEmpty)
+    try require(Data(contentsOf: file) == marker)
+    try require(manager.destinationOfSymbolicLink(atPath: link.path) == directory.path)
+    let missing = parent.appendingPathComponent("missing", isDirectory: true)
+    mustFail { _ = try FileCreator.createFolder(in: missing) }
+    require(!manager.fileExists(atPath: missing.path))
+    print("PASS: same-parent selection, mixed items, volume and search exclusions, concurrent empty folders and collisions")
+}
+try siblingFolderTests()
+
+func folderMigrationTests() throws {
+    let base = root.appendingPathComponent("v2-menu")
+    try manager.createDirectory(at: base, withIntermediateDirectories: true)
+    let prefs = Preferences(root: base)
+    var legacy = Configuration()
+    legacy.schemaVersion = 2
+    legacy.entries.removeAll { $0.id == "newFolder" }
+    legacy.put(MenuEntry(id: "txt", title: "我的文本", parent: "files", enabled: false))
+    legacy.put(MenuEntry(kind: .group, title: MenuEntry.newFolder.title))
+    legacy.moveMenu(["tools"], into: "", before: "copy")
+    let data = try PropertyListEncoder().encode(legacy)
+    try data.write(to: prefs.live)
+    let migrated = try prefs.menuConfiguration()
+    require(migrated.schemaVersion == 3 && migrated.entry("newFolder")?.title == "新建同级文件夹 2")
+    require(migrated.entries.filter { $0.id != "newFolder" } == legacy.entries)
+    try require(prefs.startup().0 == migrated && Data(contentsOf: prefs.live) == data)
+    var edited = migrated
+    var command = edited.entry("newFolder")!
+    command.enabled = false
+    edited.put(command)
+    try prefs.save(edited, replacing: migrated)
+    try require(prefs.startup().0 == edited && prefs.menuConfiguration() == edited)
+    let preserved = try manager.contentsOfDirectory(at: prefs.path("Preserved"), includingPropertiesForKeys: nil)
+    try require(preserved.count == 1 && Data(contentsOf: preserved[0]) == data)
+    var broken = edited
+    broken.entries.removeAll { $0.id == "newFolder" }
+    mustFail { _ = try Configuration.decode(PropertyListEncoder().encode(broken)) }
+    legacy.entries.removeAll { $0.id == "txt" }
+    mustFail { _ = try Configuration.decode(PropertyListEncoder().encode(legacy)) }
+    print("PASS: v2 menu upgrade, custom name conflicts, original settings preserved, v3 validation")
+}
+try folderMigrationTests()
+
 func phaseFour() throws {
     var config = Configuration()
     var cmd = config.entry("txt")!
@@ -246,8 +320,11 @@ func phaseFive() throws {
             .flatMap { $0.items.map(\.id) }
     }
     require(commands(.background).count == 15)
-    require(commands(.files, ["a.sql", "b.java"]) == ["copy"])
-    require(commands(.folders) == ["copy"] && commands(.mixed, ["a.js"]) == ["copy"])
+    require(!commands(.background).contains("newFolder"))
+    require(commands(.file).contains("newFolder") && commands(.folder).contains("newFolder"))
+    let multi = ["copy", "newFolder"]
+    require(commands(.files, ["a.sql", "b.java"]) == multi)
+    require(commands(.folders) == multi && commands(.mixed, ["a.js"]) == multi)
     let group = MenuEntry(kind: .group, title: "开发组", submenu: true)
     config.put(group)
     require(!config.menuBlocks(MenuContext(scene: .file)).contains { $0.id == group.id })
@@ -260,7 +337,7 @@ func phaseFive() throws {
     config.moveMenu([group.id], into: "files")
     require(config.entry(group.id)?.parent == "")
     config.moveMenu([group.id], into: "", before: "files")
-    require(config.children("").map(\.id) == ["md","copy",group.id,"files","tools"])
+    require(config.children("").map(\.id) == ["md","copy","newFolder",group.id,"files","tools"])
     var idea = config.entry("idea")!
     idea.visibleIn = [.file, .files, .folder]
     idea.extensions = MenuEntry.suffixes(" *.JAVA, .xml，properties;java  TAR.gz ")
@@ -270,8 +347,8 @@ func phaseFive() throws {
     require(!commands(.background).contains("idea") && commands(.folder).contains("idea"))
     require(commands(.file, ["Demo.JAVA"]).contains("idea"))
     require(!commands(.file, ["Demo.JAVA.bak"]).contains("idea"))
-    require(commands(.files, ["a.Java","b.tar.gz"]) == ["copy","idea"])
-    require(commands(.files, ["a.java","b.png"]) == ["copy"])
+    require(commands(.files, ["a.Java","b.tar.gz"]) == multi + ["idea"])
+    require(commands(.files, ["a.java","b.png"]) == multi)
     let visible = config.menuBlocks(MenuContext(scene: .file, filenames: ["a.java"]), installed: { $0.id != "vscode" })
     require(visible.first { $0.id == group.id }?.items.map(\.id) == ["idea"])
     require(visible.first { $0.id == group.id }?.nested == true)
@@ -325,6 +402,8 @@ func menuCacheTests() throws {
         fatalError("首次菜单缺少新建文本")
     }
     require(!cache.ready && cache.entry(for: textItem.tag)?.id == "txt")
+    let shortcut = cache.menu(MenuContext(selection: [original]), action: nil).item(withTitle: "新建同级文件夹")
+    require(shortcut?.image != nil && cache.entry(for: shortcut?.tag ?? 0)?.id == "newFolder")
     cache.prime()
     waitFor { cache.ready }
     let warmed = menu()
@@ -348,7 +427,9 @@ func menuCacheTests() throws {
     waitFor { cache.config == latest && cache.ready }
     require(menu().item(withTitle: "文件")?.submenu?.item(withTitle: "配置更新后") == nil)
     require(menu().items.allSatisfy { $0.image == nil })
-    require(cache.menu(MenuContext(scene: .files), action: nil).items.map(\.title) == ["复制完整路径"])
+    let multiple = cache.menu(MenuContext(scene: .files), action: nil)
+    require(multiple.items.map(\.title) == ["复制完整路径", "新建同级文件夹"])
+    require(multiple.items.last?.tag == shortcut?.tag && multiple.items.last?.image == nil)
     print("PASS: cold menu, prewarm, fresh instances, stable tags, settings watcher, immediate reload and cache invalidation")
 }
 try menuCacheTests()

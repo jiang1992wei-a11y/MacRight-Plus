@@ -47,6 +47,10 @@ final class MenuCache {
         reloadIfNeeded()
         // 触发 AppKit 首次菜单、符号加载。无需等待应用图标或磁盘扫描。
         _ = build(MenuContext(scene: .background), action: nil)
+        // 同级文件夹仅出现在选中项目的菜单里。
+        if config.showIcons, let folder = config.entry("newFolder"), folder.enabled {
+            _ = icon(folder)
+        }
         let elapsed = (ProcessInfo.processInfo.systemUptime - started) * 1000
         Self.log.notice("base menu warmed ms=\(elapsed, privacy: .public)")
     }

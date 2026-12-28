@@ -13,6 +13,7 @@ enum TerminalApp: String, Codable, CaseIterable, Identifiable {
 
 struct MenuEntry: Identifiable, Codable, Equatable {
     enum Kind: String, Codable { case command, group, template, application }
+    static let newFolder = MenuEntry(id: "newFolder", title: "新建同级文件夹")
 
     var id = UUID().uuidString
     var kind: Kind = .command
@@ -39,6 +40,7 @@ struct MenuEntry: Identifiable, Codable, Equatable {
         case .command:
             switch id {
             case "copy": return "doc.on.doc"
+            case "newFolder": return "folder.badge.plus"
             case "terminal", "cmux", "sh": return "terminal"
             case "vscode", "idea": return "chevron.left.forwardslash.chevron.right"
             case "xlsx": return "tablecells"
@@ -59,7 +61,7 @@ struct MenuEntry: Identifiable, Codable, Equatable {
 }
 
 struct Configuration: Codable, Equatable {
-    static let version = 2
+    static let version = 3
     var schemaVersion = version
     var automaticBackup = true
     var backupLimit = 10
@@ -70,6 +72,7 @@ struct Configuration: Codable, Equatable {
     var showIcons = true
     var entries: [MenuEntry] = [
         MenuEntry(id: "copy", title: "复制完整路径"),
+        .newFolder,
         MenuEntry(id: "files", kind: .group, title: "新建文件"),
         MenuEntry(id: "txt", title: "新建文本文件", parent: "files"),
         MenuEntry(id: "docx", title: "新建 Word 文档", parent: "files"),
@@ -238,7 +241,7 @@ enum SchemaError: LocalizedError {
 }
 
 extension Configuration {
-    // 旧版没有 schemaVersion。只补可选偏好，不捏造丢失的菜单或附件。
+    // 旧版没有 schemaVersion。仅补入后来新增的命令，原有必需项仍由 validate 检查。
     static func decode(_ data: Data) throws -> Configuration {
         guard var plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               var rows = plist["entries"] as? [[String: Any]] else { throw SettingsError("菜单配置不完整。") }
@@ -256,7 +259,18 @@ extension Configuration {
         }
         plist["entries"] = rows
         let bytes = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
-        let config = try PropertyListDecoder().decode(Self.self, from: bytes)
+        var config = try PropertyListDecoder().decode(Self.self, from: bytes)
+        if version < 3, config.entry(MenuEntry.newFolder.id) == nil {
+            var folder = MenuEntry.newFolder
+            let titles = Set(config.entries.map(\.title))
+            var n = 2
+            while titles.contains(folder.title) {
+                folder.title = "\(MenuEntry.newFolder.title) \(n)"
+                n += 1
+            }
+            let copy = config.entries.firstIndex { $0.id == "copy" && $0.parent.isEmpty }
+            config.entries.insert(folder, at: copy.map { $0 + 1 } ?? 0)
+        }
         try config.validate()
         return config
     }

@@ -12,6 +12,7 @@ macOS has long lacked a built-in "New File" option in Finder's context menu — 
 
 ## Features
 
+- **New Sibling Folder** — When the list fills the window, right-click any file or folder and choose “新建同级文件夹”. This creates one empty folder alongside the selection and leaves the selected items in place. Finder's own New Folder command remains available on the background.
 - **New Text File** — Create an empty `.txt` file in the current directory
 - **New Word Document** — Create a blank `.docx` file
 - **New Excel Spreadsheet** — Create a blank `.xlsx` file
@@ -22,7 +23,7 @@ macOS has long lacked a built-in "New File" option in Finder's context menu — 
 - **New Custom File** — Enter a filename such as `README`, `.env` or `example.swift` to create an empty file. Paths are rejected.
 - **Open in Editor** — Open the current folder or a selected item in VS Code or IntelliJ IDEA. Only installed editors appear.
 
-Finder selects the new file. Press Return to rename it. By default, multi-selection offers Copy Full Path. Editors and custom apps can opt into multiple selection.
+By default, Finder selects the new file or folder. Press Return to rename it. Multiple selections offer Copy Full Path and, when all items share a parent directory, New Sibling Folder. Editors and custom apps can opt into multiple selection.
 
 ## Screenshots
 
@@ -75,7 +76,7 @@ Or launch MacRight+.app and click the "Open System Settings" button.
 
 1. Right-click (or Control-click) in any Finder window
 2. You'll see MacRight+'s menu items in the context menu
-3. Click to create a file or open terminal
+3. Click to create a file, create a sibling folder or open a terminal. You can also use Finder's own `⇧⌘N` shortcut to create a folder.
 
 Created files use auto-incrementing names to avoid conflicts:
 `Untitled.docx` → `Untitled 2.docx` → `Untitled 3.docx`
@@ -88,7 +89,7 @@ Open MacRight+ to customize Finder. Changes apply the next time you open a conte
 - **Groups** — Choose inline sections or one level of submenus. Removing a group moves its entries to the top level.
 - **Templates** — Enter a menu title and filename, then type text or import a local file. The app stores a copy, including binary content.
 - **Applications** — Choose an installed app to open the selected item or its containing folder. Removing an entry leaves the app installed.
-- **General** — Choose a terminal, toggle menu icons and automatic file selection, or reset the layout while retaining custom apps and templates.
+- **General** — Choose a terminal, toggle menu icons and automatic selection of new files and folders, or reset the layout while retaining custom apps and templates.
 
 ## Menu workspace
 

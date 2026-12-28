@@ -276,7 +276,7 @@ struct ContentView: View {
                 }.pickerStyle(.segmented)
             }
             Section("文件与菜单") {
-                Toggle("新建后在访达中选中文件", isOn: store.binding(\.selectNewFile))
+                Toggle("新建后在访达中选中文件或文件夹", isOn: store.binding(\.selectNewFile))
                 Toggle("显示菜单图标", isOn: store.binding(\.showIcons))
                 Picker("默认终端", selection: store.binding(\.terminal)) {
                     ForEach(TerminalApp.allCases) { Text($0.displayName).tag($0) }

@@ -20,6 +20,8 @@ enum MenuScene: String, Codable, CaseIterable, Identifiable {
 struct MenuContext {
     var scene: MenuScene
     var filenames: [String] = []
+    private(set) var siblingDirectory: URL?
+    private(set) var isPreview = true
 
     init(scene: MenuScene, filenames: [String] = []) {
         self.scene = scene
@@ -27,13 +29,25 @@ struct MenuContext {
     }
 
     init(selection: [URL]) {
-        guard !selection.isEmpty else { self.init(scene: .background); return }
+        guard let first = selection.first else {
+            self.init(scene: .background)
+            isPreview = false
+            return
+        }
         let files = selection.filter { !Self.isFolder($0) }
         let kind: MenuScene
         if selection.count == 1 { kind = files.isEmpty ? .folder : .file }
         else if files.isEmpty { kind = .folders }
         else { kind = files.count == selection.count ? .files : .mixed }
         self.init(scene: kind, filenames: files.map(\.lastPathComponent))
+        isPreview = false
+        // 只按所选条目的直接父目录判断，不跟随符号链接，也不把卷本身当作普通文件夹。
+        let parent = first.deletingLastPathComponent()
+        let path = parent.path
+        guard parent.isFileURL, path != "/", path != "/Volumes",
+              selection.dropFirst().allSatisfy({ $0.isFileURL && $0.deletingLastPathComponent().path == path })
+        else { return }
+        siblingDirectory = parent
     }
 
     static func isFolder(_ url: URL) -> Bool {
@@ -46,6 +60,7 @@ struct MenuContext {
 
 extension MenuEntry {
     var supportedScenes: [MenuScene] {
+        if id == "newFolder" { return MenuScene.allCases.filter { $0 != .background } }
         if id == "copy" || kind == .group || kind == .application || id == "vscode" || id == "idea" {
             return MenuScene.allCases
         }
@@ -54,7 +69,7 @@ extension MenuEntry {
 
     var scenes: Set<MenuScene> {
         if let visibleIn { return Set(visibleIn).intersection(supportedScenes) }
-        return id == "copy" || kind == .group ? Set(MenuScene.allCases) : [.background, .file, .folder]
+        return id == "copy" || id == "newFolder" || kind == .group ? Set(supportedScenes) : [.background, .file, .folder]
     }
 
     static func suffixes(_ text: String) -> [String] {
@@ -64,6 +79,7 @@ extension MenuEntry {
 
     func matches(_ context: MenuContext) -> Bool {
         guard enabled, scenes.contains(context.scene) else { return false }
+        if id == "newFolder" && !context.isPreview && context.siblingDirectory == nil { return false }
         guard context.scene.includesFiles, let extensions, !extensions.isEmpty else { return true }
         return !context.filenames.isEmpty && context.filenames.allSatisfy { filename in
             let lower = filename.lowercased()

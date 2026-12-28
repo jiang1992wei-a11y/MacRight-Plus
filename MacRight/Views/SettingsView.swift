@@ -182,6 +182,10 @@ struct EntryEditor: View {
                     ForEach(store.config.groups) { Text($0.title).tag($0.id) }
                 }
             }
+            if entry.id == "newFolder" {
+                Text("在所选项目旁新建一个空文件夹。多选时需位于同一目录，原有项目保留在原处。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if entry.kind == .template { templateEditor }
         }
     }

@@ -130,6 +130,11 @@ extension Preferences {
         try fm.copyItem(at: file, to: quarantine)
     }
 
+    private func schema(of data: Data) throws -> Int {
+        let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        return plist?["schemaVersion"] as? Int ?? 1
+    }
+
     private func repair(_ config: Configuration) throws -> Configuration {
         for item in config.templates {
             guard let id = item.attachment, let digest = item.checksum else { continue }
@@ -184,11 +189,15 @@ extension Preferences {
             }
             throw error
         }
-        let bytes = try PropertyListEncoder().encode(sealed)
         let old = try? Data(contentsOf: live)
-        if let old, let plist = try? PropertyListSerialization.propertyList(from: old, format: nil) as? [String: Any],
-           plist["schemaVersion"] == nil || plist["schemaVersion"] as? Int == 1 {
-            try protect(live)
+        let oldVersion = try old.map { try schema(of: $0) }
+        let bytes: Data
+        // v2 仅需在内存中增加命令。未编辑设置时保留旧版可读的磁盘配置，方便回滚。
+        if let old, oldVersion == 2, sealed == config {
+            bytes = old
+        } else {
+            if let oldVersion, oldVersion < Configuration.version { try protect(live) }
+            bytes = try PropertyListEncoder().encode(sealed)
         }
         if old != bytes { try bytes.write(to: live, options: .atomic) }
         if (try? Data(contentsOf: good)) != bytes { try bytes.write(to: good, options: .atomic) }
@@ -202,6 +211,10 @@ extension Preferences {
 
     private func commit(_ config: Configuration) throws {
         let data = try PropertyListEncoder().encode(config)
+        if let old = try? Data(contentsOf: live), let version = try? schema(of: old),
+           version < Configuration.version {
+            try protect(live)
+        }
         try data.write(to: live, options: .atomic)
         // 主文件是提交点。副本写入失败时保留上次的有效副本。
         try? data.write(to: good, options: .atomic)

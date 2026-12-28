@@ -77,6 +77,12 @@ enum FileCreator {
         return try write(data, named: name, in: directory)
     }
 
+    static func createFolder(in directory: URL) throws -> URL {
+        try createUnique(named: "未命名文件夹", in: directory, isDirectory: true) { url in
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        }
+    }
+
     static func copyTemplate(_ entry: MenuEntry, source: URL, in directory: URL) throws -> URL {
         guard MenuEntry.validFilename(entry.filename) else { throw CreationError.invalidName }
         let size = try Transfer.regularSize(source)
@@ -98,7 +104,7 @@ enum FileCreator {
         }
     }
 
-    private static func createUnique(named name: String, in directory: URL,
+    private static func createUnique(named name: String, in directory: URL, isDirectory: Bool = false,
                                      write: (URL) throws -> Void) throws -> URL {
         let accessing = directory.startAccessingSecurityScopedResource()
         defer {
@@ -112,7 +118,7 @@ enum FileCreator {
         while true {
             let suffix = number == 1 ? "" : " \(number)"
             let candidate = number == 1 ? name : "\(stem)\(suffix)\(ending)"
-            let url = directory.appendingPathComponent(candidate, isDirectory: false)
+            let url = directory.appendingPathComponent(candidate, isDirectory: isDirectory)
             do {
                 try write(url)
                 return url
