@@ -60,6 +60,7 @@ ARCHIVE_SOURCES=(
   "$PROJECT_DIR/MacRight/ArchiveQueue.swift"
   "$PROJECT_DIR/MacRight/ArchiveBrowser.swift"
   "$PROJECT_DIR/MacRight/ArchiveCatalog.swift"
+  "$PROJECT_DIR/MacRight/ArchiveDrop.swift"
   "$PROJECT_DIR/MacRight/ArchiveAssociations.swift"
   "$PROJECT_DIR/MacRight/ImageInterface.swift"
   "$PROJECT_DIR/MacRight/DiskImageClient.swift"
@@ -91,6 +92,12 @@ if [[ "${1:-}" == --test ]]; then
   swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR"/Shared/*.swift "${ARCHIVE_SOURCES[@]}" \
     "$PROJECT_DIR/Tests/ArchiveBrowserTests.swift" -o "$TEST_DIR/browser"
   "$TEST_DIR/browser"
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR"/Shared/*.swift "${ARCHIVE_SOURCES[@]}" \
+    "$PROJECT_DIR/MacRight/Views/ArchiveDragSource.swift" "$PROJECT_DIR/Tests/ArchiveDragTests.swift" -o "$TEST_DIR/drag"
+  "$TEST_DIR/drag" "$TEST_DIR/Contents/MacOS/7zz"
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR"/Shared/*.swift "${ARCHIVE_SOURCES[@]}" \
+    "$PROJECT_DIR/MacRight/Views/ArchiveQuickLook.swift" "$PROJECT_DIR/Tests/ArchiveInteractionTests.swift" -o "$TEST_DIR/interactions"
+  "$TEST_DIR/interactions" "$TEST_DIR/Contents/MacOS/7zz"
   swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/Shared/ArchiveScratch.swift" "$PROJECT_DIR/Tests/ArchiveScratchTests.swift" -o "$TEST_DIR/scratch"
   "$TEST_DIR/scratch"
   swiftc "${SWIFT_FLAGS[@]}" -typecheck "$PROJECT_DIR/Scripts/prepare-install.swift"
@@ -127,6 +134,9 @@ HOST_SOURCES=(
   "$PROJECT_DIR/MacRight/Views/ArchiveView.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveTasksView.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveBrowserView.swift"
+  "$PROJECT_DIR/MacRight/Views/ArchiveDragSource.swift"
+  "$PROJECT_DIR/MacRight/Views/ArchiveMenuBar.swift"
+  "$PROJECT_DIR/MacRight/Views/ArchiveQuickLook.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveOpeningView.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveMaintenanceView.swift"
   "$PROJECT_DIR/Shared/Constants.swift"

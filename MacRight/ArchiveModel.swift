@@ -301,6 +301,21 @@ final class ArchiveModel: ObservableObject {
         revision = UUID()
     }
 
+    // 由系统拖放准备一份表单。换源会清除旧口令，但保留同一表单的格式与输出选项。
+    func acceptDrop(_ plan: ArchiveDropPlan) {
+        guard !queue.upgrading else { notice = ArchiveQueue.upgradeMessage; return }
+        if mode != plan.mode { reset() }
+        mode = plan.mode
+        setInputs(plan.urls)
+        if mode.browser { preview() }
+    }
+
+    // 拖出或快速查看期间持有当前来源的目录令牌，切换表单不会撤销正在进行的操作。
+    func accessForExport(_ file: URL) -> ArchiveDirectoryAccess? {
+        let parent = file.deletingLastPathComponent()
+        return sourceAccess(parent) ?? grants.resolve(parent)
+    }
+
     func setExtracting(_ value: Bool) {
         setMode(value ? .unpack : .pack)
     }

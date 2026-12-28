@@ -28,7 +28,7 @@ extension ArchiveEngine {
     }
 
     /// 用目录描述符锚定宗卷。跳过常见的 /Applications 快捷链接、硬链接、设备文件和嵌套挂载。
-    private func mountedItems(_ root: Int32, device: dev_t) throws -> [MountedItem] {
+    private func mountedItems(_ root: Int32, device: dev_t, volumeRoot: Bool = true) throws -> [MountedItem] {
         var pending: [(String, ino_t?)] = [("", nil)]
         var result: [MountedItem] = []
         var paths = Set<String>()
@@ -54,7 +54,7 @@ extension ArchiveEngine {
                     String(validatingUTF8: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self))
                 }
                 guard let name = rawName else { throw Self.unsafeEntry }
-                if name == "." || name == ".." || (prefix.isEmpty && Self.volumeMetadata.contains(name)) { continue }
+                if name == "." || name == ".." || (volumeRoot && prefix.isEmpty && Self.volumeMetadata.contains(name)) { continue }
                 guard Self.validComponent(name) else { throw Self.unsafeEntry }
                 guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw Self.changedVolume }
                 let directory = info.st_mode & S_IFMT == S_IFDIR
@@ -71,7 +71,7 @@ extension ArchiveEngine {
                 if directory { pending.append((path, info.st_ino)) }
             }
         }
-        guard !result.isEmpty else { throw ArchiveFailure.message("映像中没有可提取的普通文件或文件夹。") }
+        guard !volumeRoot || !result.isEmpty else { throw ArchiveFailure.message("映像中没有可提取的普通文件或文件夹。") }
         return result
     }
 
@@ -102,7 +102,7 @@ extension ArchiveEngine {
     }
 
     private func copyMounted(_ item: MountedItem, from root: Int32, device: dev_t, to output: Int32,
-                             wrote: (Int64) -> Void) throws {
+                             flat: Bool, wrote: (Int64) -> Void) throws {
         let path = item.member.path
         let flags = O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK
         let fd = openat(root, path, flags | (item.member.isDirectory ? O_DIRECTORY : 0))
@@ -112,7 +112,7 @@ extension ArchiveEngine {
         guard fstat(fd, &info) == 0, info.st_dev == device, info.st_ino == item.inode else { throw Self.changedVolume }
 
         // 每级父目录都由这次任务创建。用排他创建处理目标卷大小写和 Unicode 规范化冲突。
-        let parentPath = path.lastIndex(of: "/").map { String(path[..<$0]) } ?? "."
+        let parentPath = flat ? "." : path.lastIndex(of: "/").map { String(path[..<$0]) } ?? "."
         let parent = openat(output, parentPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard parent >= 0 else { throw Self.unsafeEntry }
         defer { close(parent) }
@@ -142,6 +142,43 @@ extension ArchiveEngine {
         try writer.close()
     }
 
+    // 调用者先核对映像与挂载点。只打开选中的文件或子树，批量拖出时不重复扫描整卷。
+    @discardableResult
+    func exportMounted(_ member: ArchiveMember, from root: URL, image: URL, to destination: URL,
+                       preview: Bool = false, progress: @escaping (Double) -> Void = { _ in }) throws -> URL {
+        let parts = member.path.components(separatedBy: "/")
+        guard image.isFileURL, parts.count <= 256, parts.allSatisfy(Self.validComponent),
+              !Self.volumeMetadata.contains(parts[0]), member.size >= 0 else { throw Self.unsafeEntry }
+        if preview {
+            guard !member.isDirectory else { throw ArchiveFailure.message("请选择单个文件进行快速查看。") }
+            guard member.size <= Self.previewLimit else { throw ArchiveFailure.message("快速查看仅支持不超过 64 MiB 的文件。") }
+        }
+        let parent = destination.deletingLastPathComponent()
+        let scopes = [image, destination, parent].filter { $0.startAccessingSecurityScopedResource() }
+        defer { scopes.forEach { $0.stopAccessingSecurityScopedResource() } }
+        try validateTarget(destination)
+        return try withMountedRoot(root) { fd, device in
+            let flags = O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK
+            let selected = openat(fd, member.path, flags | (member.isDirectory ? O_DIRECTORY : 0))
+            guard selected >= 0 else { throw Self.changedVolume }
+            defer { close(selected) }
+            var info = stat()
+            guard fstat(selected, &info) == 0, info.st_dev == device else { throw Self.changedVolume }
+            let files: [MountedItem]
+            if member.isDirectory {
+                files = try mountedItems(selected, device: device, volumeRoot: false)
+            } else {
+                guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_size == member.size else {
+                    throw Self.changedVolume
+                }
+                files = [MountedItem(member: member, inode: info.st_ino)]
+            }
+            return try writeMounted(files, from: member.isDirectory ? selected : fd, device: device,
+                                    root: root, source: image, destination: parent, name: destination.lastPathComponent,
+                                    exact: destination, flat: !member.isDirectory, progress: progress)
+        }
+    }
+
     func extractMounted(_ job: ArchiveJob, onTotalBytes: ((Int64) -> Void)? = nil,
                         progress: @escaping (Double) -> Void) throws -> [URL] {
         guard let root = job.mountedRoot, let source = job.inputs.first, job.inputs.count == 1,
@@ -152,46 +189,60 @@ extension ArchiveEngine {
         defer { scopes.forEach { $0.stopAccessingSecurityScopedResource() } }
         progress(-1)
         return try withMountedRoot(root) { fd, device in
-            let dest = job.destination.resolvingSymlinksInPath().standardizedFileURL
-            guard !dest.pathComponents.starts(with: root.resolvingSymlinksInPath().standardizedFileURL.pathComponents) else {
-                throw ArchiveFailure.message("请选择映像外的保存位置。")
-            }
             let files = try selectedItems(mountedItems(fd, device: device), paths: job.selectedPaths)
-            let available = try capacity(dest)
-            var total: Int64 = 0
-            for item in files {
-                try checkpoint()
-                guard item.member.size >= 0, UInt64(item.member.size) <= available - UInt64(total) else { throw Self.capacityError }
-                total += item.member.size
-            }
-            onTotalBytes?(total)
-            try checkpoint()
-            let stage = try ArchiveScratch.create(in: dest)
-            var published = false
-            defer {
-                if published { ArchiveScratch.forget(stage) }
-                else { ArchiveScratch.remove(stage) }
-            }
-            let output = open(stage.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard output >= 0 else { throw Self.unsafeEntry }
-            defer { close(output) }
-            var bytes: Int64 = 0
-            var last = -1.0
-            progress(0)
-            for item in files {
-                try checkpoint()
-                try copyMounted(item, from: fd, device: device, to: output) { count in
-                    bytes += count
-                    let fraction = Double(bytes) / Double(max(1, total)) * 0.98
-                    if fraction - last >= 0.005 { progress(fraction); last = fraction }
-                }
-            }
-            try inspect(stage, extracting: true, quarantine: quarantineData(source))
-            try checkpoint()
-            let result = try publish(stage, to: dest, name: job.name)
-            published = true
-            progress(1)
-            return [result]
+            return [try writeMounted(files, from: fd, device: device, root: root, source: source,
+                                     destination: job.destination, name: job.name,
+                                     onTotalBytes: onTotalBytes, progress: progress)]
         }
+    }
+
+    private func writeMounted(_ files: [MountedItem], from fd: Int32, device: dev_t, root: URL,
+                              source: URL, destination: URL, name: String, exact: URL? = nil, flat: Bool = false,
+                              onTotalBytes: ((Int64) -> Void)? = nil, progress: (Double) -> Void) throws -> URL {
+        let dest = destination.resolvingSymlinksInPath().standardizedFileURL
+        guard !dest.pathComponents.starts(with: root.resolvingSymlinksInPath().standardizedFileURL.pathComponents) else {
+            throw ArchiveFailure.message("请选择映像外的保存位置。")
+        }
+        let available = try capacity(dest)
+        var total: Int64 = 0
+        for item in files {
+            try checkpoint()
+            guard item.member.size >= 0, UInt64(item.member.size) <= available - UInt64(total) else { throw Self.capacityError }
+            total += item.member.size
+        }
+        onTotalBytes?(total)
+        try checkpoint()
+        let stage = try ArchiveScratch.create(in: dest)
+        var published = false
+        defer {
+            if published { ArchiveScratch.forget(stage) }
+            else { ArchiveScratch.remove(stage) }
+        }
+        let output = open(stage.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard output >= 0 else { throw Self.unsafeEntry }
+        defer { close(output) }
+        var bytes: Int64 = 0
+        var last = -1.0
+        progress(0)
+        for item in files {
+            try checkpoint()
+            try copyMounted(item, from: fd, device: device, to: output, flat: flat) { count in
+                bytes += count
+                let fraction = Double(bytes) / Double(max(1, total)) * 0.98
+                if fraction - last >= 0.005 { progress(fraction); last = fraction }
+            }
+        }
+        try inspect(stage, extracting: true, quarantine: quarantineData(source))
+        try checkpoint()
+        let result: URL
+        if let exact {
+            let item = flat ? stage.appendingPathComponent((files[0].member.path as NSString).lastPathComponent) : stage
+            result = try publishExact(item, to: exact)
+        } else {
+            result = try publish(stage, to: dest, name: name)
+        }
+        published = !flat
+        progress(1)
+        return result
     }
 }

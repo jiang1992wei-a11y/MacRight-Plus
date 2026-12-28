@@ -40,6 +40,14 @@ Right-click a single archive to browse its contents. Selection persists across f
 
 Saving menu or archive preferences upgrades older configurations to schema v6. Export settings before upgrading if you plan to restore them in older versions.
 
+## Drag and drop, Quick Look and batch controls
+
+- Drop files from Finder onto the main window. Items from one folder default to compression, archives to extraction and a single DMG or ISO to image browsing. Review the options before starting. A single archive respects the selected preview or conversion mode.
+- In the archive browser, click a filename and press Space or click the eye icon to preview a file up to 64 MiB. Enter a password first for encrypted contents. The info button shows item counts, expanded and selected sizes, and available compression, volume and encryption details.
+- Search across paths and replace, extend or reduce your selection using the matches. Drag a row handle or **拖出所选** to Finder. Each drag accepts up to 256 separate items. Descendants inside selected folders do not count toward that limit. Use **提取所选项目** for larger selections.
+- Pause, resume, cancel or retry failed jobs in the task center. Image creation can be paused only while queued. Confirm cancellation and retries, then enter any required passwords separately.
+- Enable **在菜单栏显示任务进度** under Archive Preferences → Tasks to monitor progress, use batch controls or open the task center while MacRight+ is running. The option is off by default.
+
 ## Default apps and double-click extraction
 
 In Archive Preferences, enable individual types or choose **全部关联** to associate all ten archive types. macOS may ask for confirmation for each type. DMG and ISO are separate opt-ins. **恢复原有默认应用** restores recorded handlers only for types that still open in MacRight+.
@@ -54,7 +62,7 @@ MacRight+ checks free space on the volumes used by a task. Compression estimates
 
 In Archive Preferences, add or remove individual folder grants and review interrupted tasks. The app reclaims registered work in its private temporary directory at startup. Cleanup elsewhere requires confirmation and checks the directory identity and active lock.
 
-When installing or rolling back with `build.sh` while version 1.5.1 is running, you can wait for ongoing tasks, cancel the upgrade or cancel the tasks and upgrade. Resume paused jobs and provide pending passwords in the task center. For manual upgrades, finish your tasks and quit the app first.
+When installing or rolling back with `build.sh` while version 1.5.1 or later is running, you can wait for ongoing tasks, cancel the upgrade or cancel the tasks and upgrade. Resume paused jobs and provide pending passwords in the task center. For manual upgrades, finish your tasks and quit the app first.
 
 ## Disk images
 

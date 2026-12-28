@@ -55,8 +55,8 @@ struct ArchiveView: View {
             return model.extracting ? "已选择 \(model.inputs.count) 个压缩包" : "已选择 \(model.inputs.count) 个项目"
         }
         if let first = model.inputs.first { return first.lastPathComponent }
-        if model.mode == .browseImage { return "选择磁盘映像" }
-        return model.extracting || model.mode == .convert ? "选择压缩包" : "选择文件或文件夹"
+        if model.mode == .browseImage { return "将磁盘映像拖到这里" }
+        return model.extracting || model.mode == .convert ? "将压缩包拖到这里" : "将文件或文件夹拖到这里"
     }
     private var sourceDetail: String {
         if model.inputs.count > 1 {
@@ -67,7 +67,7 @@ struct ArchiveView: View {
         if model.mode == .browseImage { return "选择 DMG 或 ISO，查看内容、验证或挂载。" }
         if model.mode == .makeImage { return "将同一目录中的项目打包成 DMG 或 ISO。" }
         if model.mode.single { return "选择一个压缩包，分卷包请选择首卷（.001）。" }
-        return model.extracting ? "可多选压缩包。分卷文件请选择首卷（.001）。" : "可多选同一目录下的项目，合并或分别压缩。"
+        return model.extracting ? "可多选压缩包。分卷文件请选择首卷（.001）。" : "自动识别压缩、解压或浏览映像，也可以从访达多选。"
     }
 
     private var modes: [ArchiveMode] {
@@ -181,6 +181,13 @@ struct ArchiveView: View {
             .fixedSize()
         }
         .frame(minHeight: 46)
+        .padding(model.inputs.isEmpty ? 14 : 0)
+        .background {
+            if model.inputs.isEmpty {
+                RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.045))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.45), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4])) }
+            }
+        }
     }
 
     private func panel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -526,7 +533,8 @@ struct ArchiveView: View {
         if model.mode.browser {
             guard let catalog = browser.catalog else { return "保留原文件" }
             let location = model.mode == .preview && model.here ? "当前位置" : "同名文件夹"
-            return "已选 \(catalog.selected) / \(catalog.count) 项 · \(location)"
+            let amount = catalog.selectedBytes == 0 ? "0 字节" : ByteCountFormatter.string(fromByteCount: catalog.selectedBytes, countStyle: .file)
+            return "已选 \(catalog.selected) / \(catalog.count) 项 · \(amount) · \(location)"
         }
         if model.extracting {
             if model.inputs.count > 1 {

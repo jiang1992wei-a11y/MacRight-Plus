@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 /// 标识单个卷文件的身份和内容版本。修改、替换、增删任一分卷都必须重新制作快照。
-fileprivate struct ArchiveFileVersion: Equatable {
+fileprivate struct ArchiveFileVersion: Equatable, Sendable {
     let file: URL
     let size: Int64
     private let device: dev_t
@@ -25,6 +25,21 @@ fileprivate struct ArchiveFileVersion: Equatable {
         modifiedNS = s.st_mtimespec.tv_nsec
         changedNS = s.st_ctimespec.tv_nsec
     }
+}
+
+/// 目录与源卷版本一起返回。拖出时只需保留这些信息，无需额外保留整个目录树。
+struct ArchiveSourceInfo: Sendable {
+    let source: URL
+    let packedSize: Int64
+    let methods: [String]
+    let encrypted: Bool
+    fileprivate let versions: [ArchiveFileVersion]
+    var volumeCount: Int { versions.count }
+}
+
+struct ArchiveListing: Sendable {
+    let members: [ArchiveMember]
+    let info: ArchiveSourceInfo
 }
 
 /// 仅在同一个队列任务等待重输密码时持有加密源包。解压结果、明文中间文件另行暂存。
@@ -81,6 +96,7 @@ final class ArchiveSnapshotCache: @unchecked Sendable {
 final class ArchiveEngine: @unchecked Sendable {
     static let creationPasswordLimit = 99
     static let extractionPasswordLimit = 512
+    static let previewLimit: Int64 = 64 * 1024 * 1024
     var onSpaceWarning: (@Sendable (String) -> Void)?
 
     private let executable: URL
@@ -142,15 +158,96 @@ final class ArchiveEngine: @unchecked Sendable {
 
     /// 浏览不在源目录落地。普通归档直接读取清单，压缩 TAR 的中间流仅存于私有临时目录。
     func list(_ source: URL, password: String?) throws -> [ArchiveMember] {
+        try listing(source, password: password).members
+    }
+
+    func listing(_ source: URL, password: String?) throws -> ArchiveListing {
         guard source.isFileURL else { throw Self.unsafeEntry }
         try validatePassword(password)
         let scope = source.startAccessingSecurityScopedResource()
         defer { if scope { source.stopAccessingSecurityScopedResource() } }
         let work = Self.needsTarPayload(source) ? try staging(in: fm.temporaryDirectory) : nil
         defer { if let work { ArchiveScratch.remove(work) } }
-        var input = try prepare(source, in: work ?? fm.temporaryDirectory, snapshotting: false, onTotalBytes: { _ in })
+        var packedSize: Int64 = 0
+        var input = try prepare(source, in: work ?? fm.temporaryDirectory, snapshotting: false, onTotalBytes: { packedSize = $0 })
         let index = try readManifest(&input, password: password, available: .max, collect: true)
-        return try index.members()
+        let members = try index.members()
+        let methods = input.filter.map { [$0] } ?? index.methods.sorted()
+        let info = ArchiveSourceInfo(source: source, packedSize: packedSize, methods: methods,
+                                     encrypted: index.encrypted, versions: input.versions)
+        try verifySource(info)
+        return ArchiveListing(members: members, info: info)
+    }
+
+    private func verifySource(_ info: ArchiveSourceInfo) throws {
+        try checkpoint()
+        let source = info.source
+        let files = source.pathExtension == "001" ? try volumes(base: source.deletingPathExtension()) : [source]
+        guard files.count == info.versions.count else { throw Self.selectionError }
+        for (file, previous) in zip(files, info.versions) {
+            try checkpoint()
+            guard try ArchiveFileVersion(file) == previous else { throw Self.selectionError }
+        }
+    }
+
+    private struct MemberExport {
+        let member: ArchiveMember
+        let info: ArchiveSourceInfo
+        let target: URL
+        let preview: Bool
+    }
+
+    /// 一项文件承诺对应一个确定的目标。先按完整包内路径安全提取，最后只发布选中的根。
+    @discardableResult
+    func export(_ member: ArchiveMember, from info: ArchiveSourceInfo, to destination: URL,
+                password: String?, preview: Bool = false, progress: @escaping (Double) -> Void = { _ in }) throws -> URL {
+        try checkpoint()
+        let parts = member.path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !parts.isEmpty, parts.count <= 256, parts.allSatisfy({ Self.validComponent(String($0)) }),
+              member.size >= 0 else { throw Self.unsafeEntry }
+        if preview {
+            guard !member.isDirectory else { throw ArchiveFailure.message("请选择单个文件进行快速查看。") }
+            guard member.size <= Self.previewLimit else { throw ArchiveFailure.message("快速查看仅支持不超过 64 MiB 的文件。") }
+        }
+        try validatePassword(password)
+        let parent = destination.deletingLastPathComponent()
+        let scopes = [info.source, destination, parent].filter { $0.startAccessingSecurityScopedResource() }
+        defer { scopes.forEach { $0.stopAccessingSecurityScopedResource() } }
+        try validateTarget(destination)
+        if member.encrypted && password == nil { throw ArchiveFailure.password }
+        let work = try staging(in: parent)
+        defer { ArchiveScratch.remove(work) }
+        let job = ArchiveJob(inputs: [info.source], destination: parent, format: .zip, level: .normal,
+                             name: destination.lastPathComponent, password: password, hideNames: false,
+                             extracting: true, here: false, selectedPaths: [member.path])
+        let request = MemberExport(member: member, info: info, target: destination, preview: preview)
+        progress(0)
+        _ = try extract(job, work, { _ in }, nil, progress, exporting: request)
+        progress(1)
+        return destination
+    }
+
+    func validateTarget(_ destination: URL) throws {
+        guard destination.isFileURL, [nil, "", "localhost"].contains(destination.host),
+              destination.query == nil, destination.fragment == nil, !destination.pathComponents.contains(".."),
+              Self.validComponent(destination.lastPathComponent) else { throw Self.unsafeEntry }
+        var info = stat()
+        if lstat(destination.path, &info) == 0 { throw Self.targetExists }
+        if errno != ENOENT { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    }
+
+    private static let targetExists = ArchiveFailure.message("目标中已有同名项目，请选择其他位置或名称。")
+
+    @discardableResult
+    func publishExact(_ source: URL, to destination: URL) throws -> URL {
+        try checkpoint()
+        try validateTarget(destination)
+        if renamex_np(source.path, destination.path, UInt32(RENAME_EXCL)) != 0 {
+            let code = errno
+            if code == EEXIST || code == ENOTEMPTY { throw Self.targetExists }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        return destination
     }
 
     private func staging(in directory: URL) throws -> URL {
@@ -478,13 +575,16 @@ final class ArchiveEngine: @unchecked Sendable {
         var options: [String]
         let quarantine: Data?
         let fallback: [String]?
+        let versions: [ArchiveFileVersion]
+        var filter: String?
         var stream: (file: URL, member: ArchiveMember)?
         var retryCopy: ArchiveSnapshotCache.Copy?
     }
 
     private func prepare(_ source: URL, in work: URL, snapshotting: Bool,
                          onTotalBytes: (Int64) -> Void, onCopyProgress: ((Int64, Int64) -> Void)? = nil,
-                         cacheParent: URL? = nil, beforeCopy: () throws -> Void = {}) throws -> PreparedInput {
+                         cacheParent: URL? = nil, exporting: MemberExport? = nil,
+                         beforeCopy: () throws -> Void = {}) throws -> PreparedInput {
         try checkpoint()
         let split = source.pathExtension == "001"
         let ext = (split ? source.deletingPathExtension() : source).pathExtension.lowercased()
@@ -498,6 +598,7 @@ final class ArchiveEngine: @unchecked Sendable {
             total += part.size
             return part
         }
+        if let exporting, versions != exporting.info.versions { throw Self.selectionError }
         onTotalBytes(total)
         try checkpoint()
         var retryCopy: ArchiveSnapshotCache.Copy?
@@ -558,6 +659,7 @@ final class ArchiveEngine: @unchecked Sendable {
         let kind: String
         var flags: [String] = []
         var fallback: String?
+        var compression: String?
         switch ext {
         case "zip", "7z": kind = split ? ext + ".split" : ext
         case "rar": kind = header.starts(with: [82, 97, 114, 33, 26, 7, 1]) ? "rar5" : "rar"
@@ -583,6 +685,7 @@ final class ArchiveEngine: @unchecked Sendable {
             let stem = String(filename.dropLast(ext.count + 1))
             guard tar || Self.validComponent(stem) else { throw Self.unsafeEntry }
             let filter = ext.hasSuffix("gz") || ext == "gzip" ? "gzip" : (ext.hasSuffix("xz") ? "xz" : "bzip2")
+            compression = filter.uppercased()
             // 忽略压缩流头内的路径。预览和测试单文件流时仅校验并计数，不落地明文。
             archive = work.appendingPathComponent(tar ? "payload.tar" : "payload")
             var out: FileHandle?
@@ -591,7 +694,8 @@ final class ArchiveEngine: @unchecked Sendable {
                 out = try FileHandle(forWritingTo: archive)
             }
             defer { try? out?.close() }
-            let budget = out == nil ? Self.expansionLimit : try capacity(work)
+            var budget = out == nil ? Self.expansionLimit : try capacity(work)
+            if !tar, exporting?.preview == true { budget = min(budget, UInt64(Self.previewLimit)) }
             var remaining = budget
             try execute(["x", "-so", "-t" + filter, "--", copy.path], output: { data in
                 guard data.count <= remaining else { throw Self.capacityError }
@@ -600,12 +704,14 @@ final class ArchiveEngine: @unchecked Sendable {
             })
             if !tar {
                 let member = ArchiveMember(path: stem, isDirectory: false, size: Int64(budget - remaining))
-                return PreparedInput(options: [], quarantine: quarantine, fallback: nil, stream: (archive, member))
+                return PreparedInput(options: [], quarantine: quarantine, fallback: nil, versions: versions,
+                                     filter: compression, stream: (archive, member))
             }
         default: throw ArchiveFailure.message("不支持此文件格式。")
         }
         return PreparedInput(options: flags + ["-t" + kind, "--", archive.path], quarantine: quarantine,
-                             fallback: fallback.map { ["-t" + $0, "--", archive.path] }, retryCopy: retryCopy)
+                             fallback: fallback.map { ["-t" + $0, "--", archive.path] }, versions: versions,
+                             filter: compression, retryCopy: retryCopy)
     }
 
     private func readManifest(_ input: inout PreparedInput, password: String?, available: UInt64,
@@ -631,7 +737,7 @@ final class ArchiveEngine: @unchecked Sendable {
 
     private func extract(_ job: ArchiveJob, _ work: URL, _ onTotalBytes: (Int64) -> Void,
                          _ onCopyProgress: ((Int64, Int64) -> Void)?,
-                         _ progress: @escaping (Double) -> Void) throws -> [URL] {
+                         _ progress: @escaping (Double) -> Void, exporting: MemberExport? = nil) throws -> [URL] {
         guard job.inputs.count == 1, let source = job.inputs.first else {
             throw ArchiveFailure.message("请一次选择一个压缩包。")
         }
@@ -642,7 +748,7 @@ final class ArchiveEngine: @unchecked Sendable {
         let keepCopy = canEncrypt && !job.testing && password != nil && snapshots != nil
         let parent = job.converting ? fm.temporaryDirectory : job.destination
         var input = try prepare(source, in: work, snapshotting: !job.testing, onTotalBytes: onTotalBytes,
-                                onCopyProgress: onCopyProgress, cacheParent: keepCopy ? parent : nil) {
+                                onCopyProgress: onCopyProgress, cacheParent: keepCopy ? parent : nil, exporting: exporting) {
             guard canEncrypt, password == nil else { return }
             // 源文件清单仅用于提前提示密码，不代替快照上的完整检查。
             var probe = try prepare(source, in: work, snapshotting: false, onTotalBytes: { _ in })
@@ -653,7 +759,8 @@ final class ArchiveEngine: @unchecked Sendable {
             }
         }
         do {
-            return try unpack(job, work, &input, password: password, selection: selection, progress: progress)
+            return try unpack(job, work, &input, password: password, selection: selection,
+                              exporting: exporting, progress: progress)
         } catch ArchiveFailure.password {
             try lock.withLock {
                 if stopped { throw ArchiveFailure.cancelled }
@@ -664,7 +771,7 @@ final class ArchiveEngine: @unchecked Sendable {
     }
 
     private func unpack(_ job: ArchiveJob, _ work: URL, _ input: inout PreparedInput, password: String?,
-                        selection: [String]?, progress: @escaping (Double) -> Void) throws -> [URL] {
+                        selection: [String]?, exporting: MemberExport?, progress: @escaping (Double) -> Void) throws -> [URL] {
         // 单文件流已逐块扣减容量，后续仅在同一暂存目录内移动，不再复制内容。
         let available = !job.testing && input.stream == nil ? try capacity(work) : UInt64.max
         let manifest = try readManifest(&input, password: password,
@@ -680,7 +787,8 @@ final class ArchiveEngine: @unchecked Sendable {
         var include = [String]()
         var expected: Set<String>?
         if let selection {
-            let selected = try manifest.selection(selection, available: available)
+            let limit = exporting?.preview == true ? min(available, UInt64(Self.previewLimit)) : available
+            let selected = try manifest.selection(selection, available: limit, exact: exporting?.member)
             if selected.encrypted && password == nil { throw ArchiveFailure.password }
             if input.stream == nil {
                 let list = work.appendingPathComponent("selection.lst")
@@ -707,14 +815,25 @@ final class ArchiveEngine: @unchecked Sendable {
                         password: password, progress: { progress($0 * fraction) })
         }
         let depth = output.pathComponents.count
-        try inspect(output, extracting: true, quarantine: input.quarantine, checkPath: { child in
+        var exportedRoot: URL?
+        let actual = try inspect(output, extracting: true, quarantine: input.quarantine, checkPath: { child in
             if expected != nil {
                 let path = child.pathComponents.dropFirst(depth).joined(separator: "/")
                 guard expected?.remove(path) != nil else { throw Self.selectionError }
+                if path == exporting?.member.path { exportedRoot = child }
             }
         })
         guard expected?.isEmpty != false else { throw Self.selectionError }
         try checkpoint()
+        if let exporting {
+            var st = stat()
+            let member = exporting.member
+            guard let exportedRoot, lstat(exportedRoot.path, &st) == 0,
+                  st.st_mode & S_IFMT == (member.isDirectory ? S_IFDIR : S_IFREG),
+                  member.isDirectory || actual == member.size else { throw Self.selectionError }
+            try verifySource(exporting.info)
+            return [try publishExact(exportedRoot, to: exporting.target)]
+        }
         if job.converting {
             // 转换在当前任务的私有目录完成，明文只在中间目录短暂停留。
             var entries = [URL]()
@@ -853,6 +972,7 @@ final class ArchiveEngine: @unchecked Sendable {
     private struct Manifest {
         var available: UInt64
         private(set) var encrypted = false
+        private(set) var methods = Set<String>()
         private var pending = Data()
         private(set) var entries = 0
         private let collect: Bool
@@ -937,6 +1057,11 @@ final class ArchiveEngine: @unchecked Sendable {
             } else if line == "Encrypted = +" {
                 encrypted = true
                 protected = true
+            } else if collect, !directory, line.hasPrefix("Method = "), methods.count < 32 {
+                let method = line.dropFirst(9).trimmingCharacters(in: .whitespaces)
+                if !method.isEmpty, method.utf8.count <= 128, method.rangeOfCharacter(from: .controlCharacters) == nil {
+                    methods.insert(method)
+                }
             }
         }
 
@@ -969,12 +1094,19 @@ final class ArchiveEngine: @unchecked Sendable {
         }
 
         // 只把经过复核的原始条目名写进 7zz 包含清单。-spd 禁用通配符，-ssc 区分大小写。
-        func selection(_ paths: [String], available: UInt64) throws
+        func selection(_ paths: [String], available: UInt64, exact: ArchiveMember? = nil) throws
             -> (names: [String], expected: Set<String>, encrypted: Bool) {
             let selected = Set(paths)
             guard !selected.isEmpty else { throw ArchiveFailure.message("请至少选择一项要解压的内容。") }
             let tree = try members()
             guard selected.isSubset(of: Set(tree.map(\.path))) else { throw selectionError }
+            if let exact {
+                guard paths == [exact.path], tree.contains(exact) else { throw selectionError }
+                var directories = Set<String>()
+                for record in records where record.member.isDirectory {
+                    guard directories.insert(record.member.path).inserted else { throw selectionError }
+                }
+            }
             var included = Set<String>()
             var expected = Set<String>()
             var needsPassword = false

@@ -12,6 +12,7 @@ struct MacRightApp: App {
         .defaultSize(width: 1140, height: 730)
         .windowToolbarStyle(.unifiedCompact)
         .commands { SettingsShortcut() }
+        ArchiveMenuBar(queue: delegate.archive.queue)
     }
 }
 
@@ -60,7 +61,7 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate {
         waiting = Task { @MainActor [weak self] in
             defer { self?.waiting = nil }
             while queue.upgrading && install.valid {
-                if queue.activeCount == 0 {
+                if queue.activeCount == 0 && ArchiveDragTransfers.shared.activeCount == 0 {
                     install.signal("exiting")
                     NSApp.terminate(nil)
                     return
@@ -74,11 +75,13 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let queue = archive.queue
-        guard queue.activeCount > 0 else { return .terminateNow }
+        let transfers = ArchiveDragTransfers.shared
+        let count = queue.activeCount + transfers.activeCount
+        guard count > 0 else { return .terminateNow }
         let install = Installation()
         if queue.upgrading { return .terminateCancel }
         let alert = NSAlert()
-        alert.messageText = "还有 \(queue.activeCount) 项任务未完成"
+        alert.messageText = "还有 \(count) 项任务未完成"
         if install != nil {
             alert.informativeText = "安装或回滚需要退出应用。选择等待后，请在任务中心继续暂停的任务或输入密码。"
             alert.addButton(withTitle: "取消升级")
@@ -100,8 +103,14 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate {
             guard response == .alertThirdButtonReturn else { install.signal("cancel"); return .terminateCancel }
             install.signal("wait")
         } else if response != .alertSecondButtonReturn { return .terminateCancel }
-        guard queue.activeCount > 0 else { return .terminateNow }
-        queue.cancelAll { sender.reply(toApplicationShouldTerminate: true) }
+        guard queue.activeCount + transfers.activeCount > 0 else { return .terminateNow }
+        queue.setUpgrading(true)
+        let group = DispatchGroup()
+        group.enter()
+        transfers.cancelAll { group.leave() }
+        group.enter()
+        queue.cancelAll { group.leave() }
+        group.notify(queue: .main) { sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
 }

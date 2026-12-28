@@ -1,5 +1,6 @@
 import SwiftUI
 import FinderSync
+import UniformTypeIdentifiers
 
 @MainActor
 final class MenuStore: ObservableObject {
@@ -137,6 +138,8 @@ struct ContentView: View {
     @ObservedObject var archive: ArchiveModel
     @StateObject private var store = MenuStore()
     @StateObject private var inbox = ArchiveFileInbox()
+    @StateObject private var dropReader = ArchiveDropReader()
+    @State private var dropTarget = false
     @AppStorage(ArchiveOpenMode.preferenceKey) private var openMode = ArchiveOpenMode.folder
     @Environment(\.scenePhase) private var phase
     @State private var enabled = false
@@ -182,6 +185,25 @@ struct ContentView: View {
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(minWidth: 830, minHeight: 600)
+        .onDrop(of: [UTType.fileURL], isTargeted: $dropTarget, perform: acceptDrop)
+        .overlay {
+            if dropTarget || dropReader.loading {
+                VStack(spacing: 10) {
+                    if dropReader.loading { ProgressView() }
+                    else { Image(systemName: "tray.and.arrow.down.fill").font(.system(size: 36)).foregroundStyle(Color.accentColor) }
+                    Text(dropReader.loading ? "正在检查所选项目…" : "松开以添加文件").font(.title3.bold())
+                    if dropReader.loading { Button("取消读取", action: dropReader.cancel) }
+                    else { Text("自动识别压缩、解压或浏览映像，确认后再写入。").foregroundStyle(.secondary) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16)
+                        .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                }
+                .padding(14).allowsHitTesting(!dropTarget)
+            }
+        }
         .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
         .disabled(store.busy != nil)
         .overlay(alignment: .bottomTrailing) {
@@ -202,7 +224,12 @@ struct ContentView: View {
         }
         .onChange(of: archive.submitted) { _ in page = .tasks }
         .onReceive(archive.queue.$upgrading.removeDuplicates()) { if $0 { page = .tasks } }
+        .onReceive(archive.queue.taskCenterRequests.filter { $0 }) { _ in
+            page = .tasks
+            archive.queue.taskCenterRequests.send(false)
+        }
         .onOpenURL { url in
+            dropReader.cancel()
             if url.scheme == ArchiveRequest.scheme {
                 // 保留访达扩展的单次交接校验，右键命令不等待双击合并窗口。
                 archive.receive(url)
@@ -222,7 +249,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: page) { if $0 != .archives && $0 != .images { archive.clearPasswords() } }
-        .onDisappear { archive.clearPasswords() }
+        .onDisappear { dropReader.cancel(); archive.clearPasswords() }
         .alert("压缩与解压", isPresented: Binding(get: { archive.notice != nil },
                                               set: { if !$0 { archive.notice = nil } })) {
             Button("好") {}
@@ -251,6 +278,23 @@ struct ContentView: View {
             Button("取消", role: .cancel) {}
             Button("恢复布局", role: .destructive) { store.change { $0.restoreLayout() } }
         } message: { Text("内置菜单将恢复默认名称、顺序和显示状态。自定义模板和应用会保留，并移回默认分组。重名时自动添加编号。") }
+    }
+
+    private func acceptDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !providers.isEmpty, !store.locked, store.busy == nil, editing == nil else { return false }
+        guard !archive.queue.upgrading else { archive.notice = ArchiveQueue.upgradeMessage; return false }
+        let current = archive.revision
+        let preferred: ArchiveMode? = page == .archives || page == .images ? archive.mode : nil
+        dropReader.load(providers, preferred: preferred) { result in
+            guard archive.revision == current else { return }
+            do {
+                let plan = try result.get()
+                archive.configure(store.config.archive)
+                archive.acceptDrop(plan)
+                page = archive.mode.image ? .images : .archives
+            } catch { archive.notice = error.localizedDescription }
+        }
+        return true
     }
 
     private func refreshStatus() { enabled = FIFinderSyncController.isExtensionEnabled }

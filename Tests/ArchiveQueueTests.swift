@@ -359,7 +359,112 @@ struct ArchiveQueueTests {
         print("PASS: terminal history bounded without pruning live or paused work")
     }
 
+    static func testBulkControls(tool: URL, secure: URL, plain: URL, dest: URL) async throws {
+        let grants = ArchiveFolderGrants(defaults: nil)
+        var shown = [[URL]]()
+        let queue = ArchiveQueue(executable: tool, grants: grants) { shown.append($0) }
+        var prefs = ArchivePreferences()
+        prefs.limit = 1
+        queue.configure(prefs)
+        func extract(_ file: URL) -> ArchiveJob {
+            ArchiveJob(inputs: [file], destination: dest, format: .zip, level: .normal,
+                       name: "批量控制", hideNames: false, extracting: true, here: false)
+        }
+        try queue.enqueue([extract(secure), extract(plain), extract(plain)])
+        queue.pauseAll()
+        queue.pauseAll()
+        precondition(queue.tasks.map(\.phase) == [.paused, .paused, .paused] && queue.activeCount == 3)
+        prefs.limit = 3
+        queue.configure(prefs)
+        precondition(queue.tasks.allSatisfy { $0.phase == .paused })
+        queue.setUpgrading(true)
+        queue.resumeAll()
+        queue.pauseAll()
+        precondition(queue.tasks.allSatisfy { $0.phase == .running })
+        try await waitFor("升级等待时允许继续但不允许再次暂停") {
+            queue.tasks.map(\.phase) == [.password, .finished, .finished]
+        }
+        queue.setUpgrading(false)
+        let oldSelection = Set(queue.tasks.filter(\.canCancel).map(\.attempt))
+        try queue.enqueue([extract(plain)])
+        queue.cancelAll(attempts: oldSelection)
+        precondition(queue.tasks.map(\.phase) == [.running, .cancelled, .finished, .finished])
+        precondition(shown.count == 1 && shown[0] == queue.tasks.suffix(2).flatMap(\.results))
+        try await waitFor("确认框不会取消新任务") { queue.activeCount == 0 }
+        queue.clearCompleted()
+
+        prefs.limit = 1
+        queue.configure(prefs)
+        try queue.enqueue([extract(secure), extract(plain), extract(plain)])
+        queue.pauseAll()
+        queue.cancelAll()
+        queue.cancelAll()
+        try await waitFor("全部取消清空暂停和排队任务") { queue.activeCount == 0 }
+        precondition(queue.tasks.allSatisfy { $0.phase == .cancelled })
+        try queue.enqueue([extract(plain)])
+        try await waitFor("普通全部取消后仍可新建任务") { queue.activeCount == 0 }
+        precondition(queue.tasks.first?.phase == .finished)
+        print("PASS: pause queued work, resume during upgrade, scoped confirmations and cancel all without quitting")
+    }
+
+    static func testBulkRetry(tool: URL, file: URL, dest: URL) async throws {
+        let grants = ArchiveFolderGrants(defaults: nil)
+        var shown = [[URL]]()
+        let queue = ArchiveQueue(executable: tool, grants: grants) { shown.append($0) }
+        var prefs = ArchivePreferences()
+        prefs.limit = 1
+        queue.configure(prefs)
+        let folder = dest.appendingPathComponent("重试源文件夹", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let missing = (1...3).map { folder.appendingPathComponent("输入\($0).txt") }
+        func pack(_ file: URL) -> ArchiveJob {
+            ArchiveJob(inputs: [file], destination: dest, format: .seven, level: .fast,
+                       name: "重试", password: "旧口令", hideNames: true, extracting: false, here: false)
+        }
+        try queue.enqueue(missing.map(pack) + [pack(file), pack(file)])
+        queue.cancel(queue.tasks.last!.id)
+        try await waitFor("失败与取消分开") { queue.activeCount == 0 }
+        precondition(queue.tasks.map(\.phase) == [.failed, .failed, .failed, .finished, .cancelled])
+        let originalAttempts = Set(queue.tasks.map(\.attempt))
+        for input in missing.prefix(2) { try Data("重试".utf8).write(to: input) }
+        try grants.add(folder)
+        try grants.add(dest)
+        queue.setUpgrading(true)
+        precondition(queue.retryFailed() == 0 && queue.activeCount == 0)
+        queue.setUpgrading(false)
+        precondition(queue.retryFailed() == 2)
+        queue.cancelAll(attempts: originalAttempts)
+        precondition(queue.tasks.map(\.phase) == [.password, .password, .failed, .finished, .cancelled])
+        precondition(queue.tasks[2].error.contains("无法访问") && !queue.tasks[0].canSharePassword)
+        queue.unlock(queue.tasks[0].id, password: "第一个", reuse: true)
+        try await waitFor("重试时密码不会跨任务复用") { queue.tasks[0].phase == .finished }
+        precondition(queue.tasks[1].phase == .password && shown.count == 1)
+        queue.unlock(queue.tasks[1].id, password: "第二个", reuse: true)
+        try await waitFor("失败重试仅定位成功重试的项目") { queue.activeCount == 0 }
+        precondition(shown.count == 2 && shown[1] == queue.tasks.prefix(2).flatMap(\.results))
+        for (i, password) in ["第一个", "第二个"].enumerated() {
+            let result = try ArchiveEngine(executable: tool).list(shown[1][i], password: password)
+            precondition(result.map(\.path) == [missing[i].lastPathComponent])
+        }
+        print("PASS: retry failures only, skip unavailable input, isolate passwords, preserve result order and upgrade guard")
+    }
+
     static func main() async throws {
+        var sample = ArchiveTask(id: UUID(), title: "样本.zip", detail: "本机临时目录", extracting: true,
+                                 encrypted: false, batchCount: 1, phase: .running, progress: 0.5)
+        precondition(ArchiveMenuState([sample]).text.contains("50"))
+        sample.copyFraction = 0.25
+        precondition(ArchiveMenuState([sample]).text.contains("25"))
+        precondition(ArchiveMenuState([sample, sample]).text == "2")
+        sample.phase = .paused
+        precondition(ArchiveMenuState([sample]).symbol == "pause.circle")
+        sample.phase = .password
+        precondition(ArchiveMenuState([sample]).symbol == "lock.fill")
+        sample.phase = .failed
+        precondition(ArchiveMenuState([sample]).symbol == "exclamationmark.triangle")
+        sample.phase = .finished
+        precondition(ArchiveMenuState([sample]) == ArchiveMenuState())
+        print("PASS: opt-in menu status for copy, progress, counts, pause, password, failure and idle")
         var meter = ArchiveCopyMeter()
         let initial = meter.update(1024, total: 4096, activeTime: 10)
         let half = meter.update(2048, total: 4096, activeTime: 11)
@@ -467,6 +572,8 @@ struct ArchiveQueueTests {
         try await testArchiveModes(tool: tool, files: originals, dest: dest)
         try await testOpenFiles(tool: tool, file: originals[0], dest: dest)
         try await testBatchLifetime(tool: tool, secure: protected[0], plain: unpack[0], dest: dest)
+        try await testBulkControls(tool: tool, secure: protected[0], plain: unpack[0], dest: dest)
+        try await testBulkRetry(tool: tool, file: originals[0], dest: dest)
 
         model.setInputs([originals[0]])
         model.setFormat(.seven)

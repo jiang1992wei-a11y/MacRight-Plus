@@ -13,6 +13,7 @@ final class ArchiveBrowser: ObservableObject {
     @Published private(set) var error = ""
     @Published private(set) var locked: Action?
     @Published private(set) var size: Int64?
+    @Published private(set) var modified: Date?
     @Published private(set) var source: URL?
     @Published var password = ""
     private var cancelOperation: (() -> Void)?
@@ -51,6 +52,7 @@ final class ArchiveBrowser: ObservableObject {
         error = ""
         password = ""
         size = nil
+        modified = nil
         source = nil
         locked = nil
         busy = false
@@ -190,7 +192,8 @@ final class ArchiveBrowser: ObservableObject {
         worker.async { [weak self, lookup] in
             let scope = file.startAccessingSecurityScopedResource()
             defer { if scope { file.stopAccessingSecurityScopedResource() } }
-            let bytes = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+            let details = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let bytes = details?.fileSize.map(Int64.init)
             var mounted: [URL]?
             if isImage && (action == .list || action == .verify) {
                 mounted = try? lookup(client, file)
@@ -203,8 +206,8 @@ final class ArchiveBrowser: ObservableObject {
                             ? "加密映像已挂载。点「浏览卷内文件」可选择要提取的内容。"
                             : "此映像已加密。请先挂载，再浏览卷内文件。")
                     }
-                    let entries = try reader.list(file, password: secret)
-                    return (ArchiveCatalog(entries, preserving: prior), "")
+                    let listing = try reader.listing(file, password: secret)
+                    return (ArchiveCatalog(listing.members, preserving: prior, sourceInfo: listing.info), "")
                 case .readVolume:
                     mounted = try lookup(client, file)
                     guard let volume, mounted?.contains(where: { $0.path == volume.path }) == true else {
@@ -233,6 +236,7 @@ final class ArchiveBrowser: ObservableObject {
                 defer { self.finishAction() }
                 self.cancelOperation = nil
                 self.size = bytes
+                self.modified = details?.contentModificationDate
                 self.status = ""
                 if let points { self.updateMounts(points) }
                 if isImage { self.password = "" }

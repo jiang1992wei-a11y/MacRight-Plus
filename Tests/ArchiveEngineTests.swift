@@ -109,6 +109,63 @@ struct ArchiveEngineTests {
         print("PASS: storage preflight for packing, TAR intermediates, extraction and same-volume conversion")
     }
 
+    private static func checkExport(_ tool: URL, source: URL, to directory: URL, content: Data) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        let reader = ArchiveEngine(executable: tool)
+        let listing = try reader.listing(source, password: nil)
+        let info = listing.info
+        require(info.source == source && !info.encrypted && info.volumeCount == 1 && !info.methods.isEmpty)
+        try require(info.packedSize == Data(contentsOf: source).count)
+        let item = listing.members.first { $0.path == "设计 稿/中文.txt" }!
+        let folder = listing.members.first { $0.path == "设计 稿" }!
+        let target = directory.appendingPathComponent("指定名.txt")
+        let promise = directory.appendingPathComponent("指定目录", isDirectory: true)
+        func rejected(_ member: ArchiveMember, _ target: URL, preview: Bool = false,
+                      progress: @escaping (Double) -> Void = { _ in }) throws {
+            do {
+                _ = try reader.export(member, from: info, to: target, password: nil, preview: preview, progress: progress)
+                fatalError("无效的单项导出成功")
+            } catch is ArchiveFailure {}
+        }
+        try rejected(folder, promise, preview: true)
+        try rejected(ArchiveMember(path: item.path, isDirectory: false, size: ArchiveEngine.previewLimit + 1),
+                     target, preview: true)
+        try rejected(ArchiveMember(path: item.path, isDirectory: false, size: 1), target)
+        try rejected(ArchiveMember(path: "../越界", isDirectory: false, size: 1), target)
+        try rejected(ArchiveMember(path: "不存在", isDirectory: false, size: 1), target)
+        let cancelled = ArchiveEngine(executable: tool)
+        do {
+            try cancelled.export(item, from: info, to: target, password: nil) { _ in cancelled.cancel() }
+            fatalError("取消后仍导出")
+        } catch ArchiveFailure.cancelled {}
+        try require(fm.contentsOfDirectory(atPath: directory.path).isEmpty)
+        let result = try reader.export(item, from: info, to: target, password: nil, preview: true)
+        try require(result == target && Data(contentsOf: target) == content)
+        try reader.export(folder, from: info, to: promise, password: nil)
+        try require(Data(contentsOf: promise.appendingPathComponent("中文.txt")) == content)
+        try require(Set(fm.contentsOfDirectory(atPath: promise.path)) == ["中文.txt", "空目录"])
+        for url in [target, promise, promise.appendingPathComponent("中文.txt")] {
+            require(getxattr(url.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) > 0)
+        }
+        try rejected(folder, promise)
+        try rejected(item, target)
+        let alias = directory.appendingPathComponent("目标链接")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: target)
+        try rejected(item, alias)
+        try require(Data(contentsOf: target) == content)
+        let raced = directory.appendingPathComponent("同时写入.txt")
+        try rejected(item, raced) { fraction in
+            if fraction == 0 { try? Data([7]).write(to: raced, options: .withoutOverwriting) }
+        }
+        try require(Data(contentsOf: raced) == Data([7]))
+        // 同名同长度替换也使预览记录失效。
+        try Data(contentsOf: source).write(to: source, options: .atomic)
+        try rejected(item, directory.appendingPathComponent("过期.txt"))
+        try require(Set(fm.contentsOfDirectory(atPath: directory.path)) == ["指定名.txt", "指定目录", "目标链接", "同时写入.txt"])
+        print("PASS: exact item and folder export, preview limits, metadata, quarantine, stale source, races, cancellation and no overwrites")
+    }
+
     static func main() throws {
         let fm = FileManager.default
         let tool = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -231,6 +288,19 @@ struct ArchiveEngineTests {
         rekey.sourcePassword = "目标口令"
         let zip = try perform(rekey)[0]
         try require(engine().list(zip, password: nil).contains { $0.path == leaf && $0.encrypted })
+        let locked = try engine().listing(zip, password: nil)
+        require(locked.info.encrypted && locked.info.methods.contains { $0.contains("AES") })
+        let protectedItem = locked.members.first { $0.path == leaf }!
+        let previewFile = base.appendingPathComponent("加密预览.txt")
+        for password: String? in [nil, "wrong"] {
+            do {
+                try engine().export(protectedItem, from: locked.info, to: previewFile, password: password, preview: true)
+                fatalError("未输入正确密码时不应产生预览")
+            } catch ArchiveFailure.password {}
+            require(!fm.fileExists(atPath: previewFile.path))
+        }
+        try engine().export(protectedItem, from: locked.info, to: previewFile, password: "target-demo", preview: true)
+        try require(Data(contentsOf: previewFile) == content)
         try expectFailure(extract(zip, "目标口令"), password: true)
         try verify(zip, password: "target-demo")
         let corruptible = try perform(pack(.zip, level: .store, inputs: [document], name: "校验"))[0]
@@ -282,6 +352,23 @@ struct ArchiveEngineTests {
             require(getxattr(url.path, attribute, nil, 0, 0, XATTR_NOFOLLOW) > 0)
         }
         print("PASS: quarantine preserved across extraction on output folder and child")
+        try checkExport(tool, source: marked, to: base.appendingPathComponent("单项导出"), content: content)
+        let largePreview = base.appendingPathComponent("大预览样本.bin")
+        try Data().write(to: largePreview)
+        let sparse = try FileHandle(forWritingTo: largePreview)
+        try sparse.truncate(atOffset: UInt64(ArchiveEngine.previewLimit + 1))
+        try sparse.close()
+        let oversized = try perform(pack(.zip, level: .fast, inputs: [largePreview], name: "超限样本"))[0]
+        let oversizedListing = try engine().listing(oversized, password: nil)
+        require(oversizedListing.members[0].size == ArchiveEngine.previewLimit + 1)
+        let limitTarget = base.appendingPathComponent("超限目标.bin")
+        do {
+            try engine().export(oversizedListing.members[0], from: oversizedListing.info,
+                                to: limitTarget, password: nil, preview: true)
+            fatalError("预览未拒绝超过 64 MiB 的真实条目")
+        } catch ArchiveFailure.message(let message) { require(message.contains("64 MiB")) }
+        require(!fm.fileExists(atPath: limitTarget.path))
+        print("PASS: reject a real ZIP member one byte above the preview limit without creating a preview")
         let system = base.appendingPathComponent("BSD.tar.gz")
         try systemTar(["-czf", system.path, "-C", folder.path, "."])
         let systemResult = try perform(extract(system))[0]
@@ -325,6 +412,11 @@ struct ArchiveEngineTests {
                     try bytes.write(to: file)
                 }
                 markDownload(file)
+                let listing = try engine().listing(file, password: nil)
+                require(listing.info.methods == [kind.uppercased()])
+                let target = base.appendingPathComponent("流预览-\(ext).txt")
+                try engine().export(listing.members[0], from: listing.info, to: target, password: nil, preview: true)
+                try require(Data(contentsOf: target) == content)
                 try require(engine().list(file, password: nil) == [expected])
                 try verify(file)
                 let noSpace = ArchiveEngine(executable: tool, availableSpace: { _ in 0 })
@@ -412,6 +504,8 @@ struct ArchiveEngineTests {
         try systemTar(["-cf", linked.path, "-C", base.path, folder.lastPathComponent])
         try expectFailure(extract(linked))
         try fm.removeItem(at: link)
+        try systemTar(["-cf", linked.path, "-C", folder.path, document.lastPathComponent, document.lastPathComponent])
+        try listFails(linked)
         for prefix in ["../", "/"] {
             try systemTar(["-P", "-cf", linked.path, "-s", ",^中文.txt$,\(prefix)outside,", "-C", folder.path, document.lastPathComponent])
             try expectFailure(extract(linked))
@@ -454,8 +548,21 @@ struct ArchiveEngineTests {
             try retrySnapshots(tool, extract(parts[0], key), parts: parts, expected: partData)
             let result = try perform(extract(parts[0], key))[0]
             try require(Data(contentsOf: result.appendingPathComponent(partSource.lastPathComponent)) == partData)
-            let listed = try engine().list(parts[0], password: key)
+            let listing = try engine().listing(parts[0], password: key)
+            let listed = listing.members
             require(listed.count == 1 && listed[0].path == partSource.lastPathComponent && listed[0].encrypted)
+            require(listing.info.encrypted && listing.info.volumeCount == parts.count && !listing.info.methods.isEmpty)
+            try require(listing.info.packedSize == parts.reduce(0) { $0 + Int64(try Data(contentsOf: $1).count) })
+            let exported = base.appendingPathComponent("分卷导出-\(type.rawValue).bin")
+            try engine().export(listed[0], from: listing.info, to: exported, password: key)
+            try require(Data(contentsOf: exported) == partData)
+            try Data(contentsOf: parts[2]).write(to: parts[2], options: .atomic)
+            let staleExport = base.appendingPathComponent("过期分卷.bin")
+            do {
+                try engine().export(listed[0], from: listing.info, to: staleExport, password: key)
+                fatalError("不应导出已更改的分卷")
+            } catch ArchiveFailure.message {}
+            require(!fm.fileExists(atPath: staleExport.path))
             var partial = extract(parts[0], key)
             partial.selectedPaths = [partSource.lastPathComponent]
             let partialOutput = try perform(partial)[0]
@@ -587,9 +694,12 @@ struct ArchiveEngineTests {
                 let dest = try perform(extract(url, encrypted ? "12345678" : nil))[0]
                 try require(Data(contentsOf: dest.appendingPathComponent(encrypted ? "foo.txt" : "test.txt")).count == (encrypted ? 16 : 20))
                 let code = encrypted ? "12345678" : nil
-                let list = try engine().list(url, password: code)
+                let listing = try engine().listing(url, password: code)
                 let chosen = encrypted ? "foo.txt" : "test.txt"
-                require(list.contains { $0.path == chosen })
+                let member = listing.members.first { $0.path == chosen }!
+                let promised = base.appendingPathComponent(name + ".txt")
+                try engine().export(member, from: listing.info, to: promised, password: code)
+                try require(Data(contentsOf: promised) == Data(contentsOf: dest.appendingPathComponent(chosen)))
                 var selection = extract(url, code)
                 selection.selectedPaths = [chosen]
                 let result = try perform(selection)[0]

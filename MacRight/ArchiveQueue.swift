@@ -28,6 +28,44 @@ struct ArchiveTask: Identifiable {
     var results: [URL] = []
     var error = ""
     let created = Date()
+    // 同一行可以重试多次。确认框只能操作当时可见的那次任务。
+    var attempt = UUID()
+    var retried = false
+    var canPause: Bool { phase == .waiting || (phase == .running && !imageCreation) }
+    var canCancel: Bool { !phase.terminal && phase != .cancelling }
+    var canSharePassword: Bool { batchCount > 1 && !retried }
+    var displayedProgress: Double { copyFraction ?? progress }
+}
+
+// 菜单栏只接收不含路径和口令的轻量状态，默认隐藏。单任务显示实际百分比，多任务显示数量。
+struct ArchiveMenuState: Equatable {
+    var symbol = "archivebox"
+    var text = ""
+    var description = "没有进行中的任务"
+
+    init(_ tasks: [ArchiveTask] = []) {
+        let active = tasks.filter { !$0.phase.terminal }
+        guard !active.isEmpty else {
+            if tasks.contains(where: { $0.phase == .failed }) {
+                symbol = "exclamationmark.triangle"
+                description = "有失败的任务"
+            }
+            return
+        }
+        let running = active.filter { $0.phase == .running }
+        if let task = running.first, active.count == 1, task.displayedProgress >= 0 {
+            let copying = task.copyFraction != nil
+            symbol = copying ? "doc.on.doc" : "archivebox"
+            text = task.displayedProgress.formatted(.percent.precision(.fractionLength(0)))
+            description = (copying ? "复制进度 " : "任务进度 ") + text
+        } else {
+            if active.contains(where: { $0.phase == .password }) { symbol = "lock.fill" }
+            else if running.isEmpty && active.contains(where: { $0.phase == .paused }) { symbol = "pause.circle" }
+            else { symbol = "arrow.triangle.2.circlepath" }
+            text = String(active.count)
+            description = "\(active.count) 项未完成，\(running.count) 项正在处理"
+        }
+    }
 }
 
 // 跨盘复制单独计量，不将预检时间、暂停时间或同卷克隆的字节计入吞吐率。
@@ -51,7 +89,7 @@ struct ArchiveCopyMeter {
 }
 
 // 一次访达选择可产生多个任务，最后一个使用者释放时再结束目录访问。
-final class ArchiveDirectoryAccess {
+final class ArchiveDirectoryAccess: Sendable {
     let url: URL
     private let scoped: Bool
     private let identity: (dev_t, ino_t)?
@@ -101,6 +139,7 @@ final class ArchiveQueue: ObservableObject {
         let position: Int
         var job: ArchiveJob
         let access: ArchiveDirectoryAccess?
+        let outputAccess: ArchiveDirectoryAccess?
         let snapshots = ArchiveSnapshotCache()
         var engine: ArchiveEngine?
         var imageEngine: DiskImageEngine?
@@ -111,12 +150,15 @@ final class ArchiveQueue: ObservableObject {
         var copyMeter = ArchiveCopyMeter()
         var attemptedPassword = false
         var retryPassword: String?
+        var held = false
 
-        init(_ job: ArchiveJob, batch: Batch, position: Int, access: ArchiveDirectoryAccess?) {
+        init(_ job: ArchiveJob, batch: Batch, position: Int, access: ArchiveDirectoryAccess?,
+             outputAccess: ArchiveDirectoryAccess? = nil) {
             self.job = job
             self.batch = batch
             self.position = position
             self.access = access
+            self.outputAccess = outputAccess
         }
 
         func clearSecrets() {
@@ -138,6 +180,8 @@ final class ArchiveQueue: ObservableObject {
     @Published private(set) var limit = 2
     @Published private(set) var activeCount = 0
     @Published private(set) var upgrading = false
+    // 主窗口关闭时保留一次打开请求。进度更新不通过此通道触发主窗口刷新。
+    let taskCenterRequests = CurrentValueSubject<Bool, Never>(false)
     private var work: [UUID: Work] = [:]
     private var retries: [UUID: ArchiveJob] = [:]
     private var completedOrder: [UUID] = []
@@ -217,8 +261,8 @@ final class ArchiveQueue: ObservableObject {
         }
         guard let executable else { return }
         var free = limit - work.values.filter({ $0.engine != nil }).count
-        while free > 0, !fifo.isEmpty {
-            let id = fifo.removeFirst()
+        while free > 0, let next = fifo.firstIndex(where: { work[$0]?.held != true }) {
+            let id = fifo.remove(at: next)
             guard let i = index(id), tasks[i].phase == .waiting, let item = work[id] else { continue }
             free -= 1
             let engine = ArchiveEngine(executable: executable, snapshots: item.snapshots)
@@ -377,15 +421,48 @@ final class ArchiveQueue: ObservableObject {
     }
 
     func pause(_ id: UUID) {
-        guard let i = index(id), tasks[i].phase == .running, let item = work[id], item.job.image == nil else { return }
-        item.elapsed += Date().timeIntervalSince(item.start)
-        item.engine?.pause()
+        guard !upgrading, onStop == nil, let i = index(id) else { return }
+        pauseTask(i)
+    }
+
+    func pauseAll() {
+        guard !upgrading, onStop == nil else { return }
+        for i in tasks.indices where tasks[i].canPause { pauseTask(i) }
+    }
+
+    private func pauseTask(_ i: Int) {
+        guard tasks[i].canPause, let item = work[tasks[i].id] else { return }
+        if let engine = item.engine {
+            item.elapsed += Date().timeIntervalSince(item.start)
+            engine.pause()
+            tasks[i].stats = "暂停期间仍占用一个并行名额"
+        } else {
+            // 保留原排队位置，不占执行位。创建映像只能在启动前暂停。
+            item.held = true
+            tasks[i].stats = "已暂停排队，继续后按原顺序启动"
+        }
         tasks[i].phase = .paused
-        tasks[i].stats = "暂停期间仍占用一个并行名额"
     }
 
     func resume(_ id: UUID) {
-        guard let i = index(id), tasks[i].phase == .paused, let item = work[id] else { return }
+        guard let i = index(id), tasks[i].phase == .paused else { return }
+        resumeTask(i)
+        schedule()
+    }
+
+    func resumeAll() {
+        for i in tasks.indices where tasks[i].phase == .paused { resumeTask(i) }
+        schedule()
+    }
+
+    private func resumeTask(_ i: Int) {
+        guard let item = work[tasks[i].id] else { return }
+        if item.held {
+            item.held = false
+            tasks[i].phase = .waiting
+            tasks[i].stats = ""
+            return
+        }
         item.start = Date()
         tasks[i].phase = .running
         tasks[i].stats = "正在继续…"
@@ -393,33 +470,33 @@ final class ArchiveQueue: ObservableObject {
     }
 
     func cancel(_ id: UUID) {
-        guard let i = index(id), let item = work[id], !tasks[i].phase.terminal else { return }
-        item.cancel()
-        if item.engine != nil {
-            tasks[i].phase = .cancelling
-        } else {
-            fifo.removeAll { $0 == id }
-            tasks[i].phase = .cancelled
-            tasks[i].error = ""
-            finish(i)
-            trimHistory()
-            schedule()
-        }
+        guard let i = index(id), tasks[i].canCancel else { return }
+        cancelAll(attempts: [tasks[i].attempt])
     }
 
     func cancelAll(then done: @escaping () -> Void) {
         onStop = done
-        fifo.removeAll()
-        let ids = tasks.filter { !$0.phase.terminal }.map(\.id)
-        for id in ids {
-            work[id]?.cancel()
-            if let i = index(id), work[id]?.engine != nil {
+        cancelAll()
+    }
+
+    // 普通取消不触发退出，不阻止后续提交。先一次性移出等待项，再统一调度。
+    func cancelAll(attempts: Set<UUID>? = nil) {
+        var removed = Set<UUID>()
+        for i in tasks.indices where tasks[i].canCancel {
+            let task = tasks[i]
+            guard attempts?.contains(task.attempt) != false, let item = work[task.id] else { continue }
+            item.cancel()
+            if item.engine != nil {
                 tasks[i].phase = .cancelling
-            } else if let i = index(id) {
+            } else {
+                removed.insert(task.id)
                 tasks[i].phase = .cancelled
+                tasks[i].error = ""
+                tasks[i].stats = ""
                 finish(i)
             }
         }
+        fifo.removeAll { removed.contains($0) }
         trimHistory()
         schedule()
     }
@@ -434,26 +511,63 @@ final class ArchiveQueue: ObservableObject {
     }
 
     func retry(_ id: UUID) {
-        guard !upgrading, onStop == nil, let i = index(id), [.failed, .cancelled].contains(tasks[i].phase),
-              let job = retries[id], let first = job.inputs.first else { return }
+        guard let i = index(id), [.failed, .cancelled].contains(tasks[i].phase) else { return }
+        _ = retryTasks([i])
+    }
+
+    @discardableResult
+    func retryFailed(attempts: Set<UUID>? = nil) -> Int {
+        let indices = tasks.indices.filter { tasks[$0].phase == .failed && attempts?.contains(tasks[$0].attempt) != false }
+        return retryTasks(indices)
+    }
+
+    private func retryTasks(_ indices: [Int]) -> Int {
+        guard !upgrading, onStop == nil, !indices.isEmpty else { return 0 }
         let fm = FileManager.default
-        let source = first.deletingLastPathComponent()
-        let access = grants.resolve(source)
-        guard job.inputs.allSatisfy({ fm.isReadableFile(atPath: $0.path) }),
-              job.testing || fm.isWritableFile(atPath: job.destination.path) else {
-            tasks[i].error = "无法访问原文件或保存目录，请重新选择文件和目录。"
-            return
+        var leases = [String: ArchiveDirectoryAccess]()
+        func permission(_ folder: URL) -> ArchiveDirectoryAccess? {
+            let path = folder.standardizedFileURL.path
+            if let access = leases[path] { return access }
+            if let access = grants.resolve(folder) { leases[path] = access; return access }
+            return nil
         }
-        retries[id] = nil
-        completedOrder.removeAll { $0 == id }
-        work[id] = Work(job, batch: Batch(count: 1), position: 0, access: access)
-        tasks[i].batchCount = 1
-        tasks[i].sourceUnlock = false
-        if tasks[i].encrypted {
-            tasks[i].phase = .password
+        // 只重新取得精确匹配的已授权目录。权限丢失的项目仍留在原行，不为整批弹出授权框。
+        var ready = [(Int, ArchiveJob, ArchiveDirectoryAccess?, ArchiveDirectoryAccess?)]()
+        for i in indices {
+            guard let job = retries[tasks[i].id], let first = job.inputs.first else { continue }
+            let source = first.deletingLastPathComponent()
+            let access = permission(source)
+            let output = job.testing ? nil : permission(job.destination)
+            let needsVolumes = (job.extracting || job.testing || job.converting) && first.pathExtension == "001"
+            guard job.inputs.allSatisfy({ fm.isReadableFile(atPath: $0.path) }),
+                  !needsVolumes || fm.isReadableFile(atPath: source.path),
+                  job.mountedRoot.map({ fm.isReadableFile(atPath: $0.path) }) != false,
+                  job.testing || fm.isWritableFile(atPath: job.destination.path) else {
+                tasks[i].error = "无法访问原文件或保存目录，请重新选择文件和目录。"
+                continue
+            }
+            ready.append((i, job, access, output))
+        }
+        guard !ready.isEmpty else { return 0 }
+        let batch = Batch(count: ready.count)
+        for (position, entry) in ready.enumerated() {
+            let (i, job, access, output) = entry
+            let id = tasks[i].id
+            retries[id] = nil
+            completedOrder.removeAll { $0 == id }
+            work[id] = Work(job, batch: batch, position: position, access: access, outputAccess: output)
+            tasks[i].attempt = UUID()
+            tasks[i].retried = true
+            tasks[i].batchCount = ready.count
+            tasks[i].sourceUnlock = false
+            tasks[i].progress = -1
+            tasks[i].stats = ""
             tasks[i].error = ""
-            schedule()
-        } else { requeue(i) }
+            tasks[i].phase = tasks[i].encrypted ? .password : .waiting
+            if tasks[i].phase == .waiting { fifo.append(id) }
+        }
+        schedule()
+        return ready.count
     }
 
     // 口令只传递给同批次需要密码的任务。正在检测的包若无需密码，结果返回后即丢弃候选。
@@ -467,7 +581,9 @@ final class ArchiveQueue: ObservableObject {
             return
         }
         for i in tasks.indices {
-            guard let item = work[tasks[i].id], item.batch === source.batch, i == index || reuse else { continue }
+            // 批量重试可能来自不同批次、格式或加解密方向，此时只允许逐项输入。
+            guard let item = work[tasks[i].id], item.batch === source.batch,
+                  i == index || (reuse && tasks[index].canSharePassword) else { continue }
             switch tasks[i].phase {
             case .password:
                 if tasks[i].sourceUnlock { item.job.sourcePassword = password }

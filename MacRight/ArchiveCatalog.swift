@@ -7,6 +7,11 @@ struct ArchiveCatalog: Sendable {
     let id = UUID()
     let items: [ArchiveMember]
     let containsEncryptedFiles: Bool
+    let sourceInfo: ArchiveSourceInfo?
+    let fileCount: Int
+    let unpackedBytes: Int64
+    private let sizePrefix: [UInt64]
+    private(set) var selectedBytes: Int64
     private let ranges: [Range<Int>]
     private let children: [String: [Int]]
     private let leaves: IndexSet
@@ -20,12 +25,27 @@ struct ArchiveCatalog: Sendable {
     var currentIsRoot: Bool { folder.isEmpty }
     var hasSelection: Bool { !checked.isEmpty }
 
-    init(_ entries: [ArchiveMember], mountedRoot: URL? = nil, preserving prior: ArchiveCatalog? = nil) {
+    init(_ entries: [ArchiveMember], mountedRoot: URL? = nil, preserving prior: ArchiveCatalog? = nil,
+         sourceInfo: ArchiveSourceInfo? = nil) {
         let ordered = entries.map { ($0, $0.path + ($0.isDirectory ? "/" : "")) }
             .sorted { $0.1.utf8.lexicographicallyPrecedes($1.1.utf8) }
         let items = ordered.map(\.0)
         self.items = items
-        containsEncryptedFiles = items.contains(where: \.encrypted)
+        self.sourceInfo = sourceInfo
+        containsEncryptedFiles = sourceInfo?.encrypted == true || items.contains(where: \.encrypted)
+        var sum: [UInt64] = [0]
+        sum.reserveCapacity(items.count + 1)
+        var files = 0
+        for item in items {
+            if !item.isDirectory { files += 1 }
+            let size = item.isDirectory ? 0 : UInt64(clamping: item.size)
+            let prior = sum.last ?? 0
+            sum.append(prior + min(UInt64.max - prior, size))
+        }
+        fileCount = files
+        sizePrefix = sum
+        unpackedBytes = Int64(clamping: sum.last ?? 0)
+        selectedBytes = unpackedBytes
         self.mountedRoot = mountedRoot
         var ranges = items.indices.map { $0..<($0 + 1) }
         var folders: [Int] = []
@@ -63,6 +83,7 @@ struct ArchiveCatalog: Sendable {
             for index in terminals where selected[items[index].path] == items[index].isDirectory {
                 checked.insert(index)
             }
+            updateSize()
         }
     }
 
@@ -107,9 +128,35 @@ struct ArchiveCatalog: Sendable {
         let range = ranges[index]
         if mark(index) == .all { checked.remove(integersIn: range) }
         else { checked.formUnion(leaves.intersection(IndexSet(integersIn: range))) }
+        updateSize()
     }
 
-    mutating func toggleAll() { checked = all ? [] : leaves }
+    mutating func toggleAll() {
+        checked = all ? [] : leaves
+        selectedBytes = all ? unpackedBytes : 0
+    }
+
+    // 只在勾选改变时按区间计算，列表重绘和输入搜索词都不重复统计每个文件。
+    private mutating func updateSize() {
+        let bytes = checked.rangeView.reduce(UInt64(0)) { $0 + (sizePrefix[$1.upperBound] - sizePrefix[$1.lowerBound]) }
+        selectedBytes = Int64(clamping: bytes)
+    }
+
+    enum SearchChoice { case only, add, remove }
+    mutating func selectMatches(_ rows: [Int], choice: SearchChoice) {
+        guard !rows.isEmpty else { return }
+        var matches = IndexSet()
+        for row in rows where ranges.indices.contains(row) {
+            if !matches.contains(row) { matches.insert(integersIn: ranges[row]) }
+        }
+        matches.formIntersection(leaves)
+        switch choice {
+        case .only: checked = matches
+        case .add: checked.formUnion(matches)
+        case .remove: checked.subtract(matches)
+        }
+        updateSize()
+    }
 
     // 仅返回完整选中的最上层路径。nil 表示整个包，空数组表示未选择。
     var selection: [String]? {

@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		150000000000000000000011 /* ArchiveBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000001 /* ArchiveBrowser.swift */; };
+		160000000000000000000011 /* ArchiveDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 160000000000000000000001 /* ArchiveDrop.swift */; };
 		150000000000000000000012 /* ArchiveCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000002 /* ArchiveCatalog.swift */; };
 		150000000000000000000018 /* ArchiveAssociations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000008 /* ArchiveAssociations.swift */; };
 		150000000000000000000013 /* ImageInterface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000003 /* ImageInterface.swift */; };
@@ -15,6 +16,9 @@
 		150000000000000000000015 /* DiskImageEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000005 /* DiskImageEngine.swift */; };
 		150000000000000000000016 /* MountedContents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000006 /* MountedContents.swift */; };
 		150000000000000000000017 /* ArchiveBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000007 /* ArchiveBrowserView.swift */; };
+		160000000000000000000012 /* ArchiveDragSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 160000000000000000000002 /* ArchiveDragSource.swift */; };
+		160000000000000000000013 /* ArchiveMenuBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 160000000000000000000003 /* ArchiveMenuBar.swift */; };
+		160000000000000000000014 /* ArchiveQuickLook.swift in Sources */ = {isa = PBXBuildFile; fileRef = 160000000000000000000004 /* ArchiveQuickLook.swift */; };
 		150000000000000000000019 /* ArchiveOpeningView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000009 /* ArchiveOpeningView.swift */; };
 		151000000000000000000012 /* ArchiveMaintenanceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 151000000000000000000002 /* ArchiveMaintenanceView.swift */; };
 		140000000000000000000011 /* ArchiveQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 140000000000000000000001 /* ArchiveQueue.swift */; };
@@ -75,6 +79,7 @@
 
 /* Begin PBXFileReference section */
 		150000000000000000000001 /* ArchiveBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveBrowser.swift; sourceTree = "<group>"; };
+		160000000000000000000001 /* ArchiveDrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveDrop.swift; sourceTree = "<group>"; };
 		150000000000000000000002 /* ArchiveCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveCatalog.swift; sourceTree = "<group>"; };
 		150000000000000000000008 /* ArchiveAssociations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveAssociations.swift; sourceTree = "<group>"; };
 		150000000000000000000003 /* ImageInterface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageInterface.swift; sourceTree = "<group>"; };
@@ -82,6 +87,9 @@
 		150000000000000000000005 /* DiskImageEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskImageEngine.swift; sourceTree = "<group>"; };
 		150000000000000000000006 /* MountedContents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountedContents.swift; sourceTree = "<group>"; };
 		150000000000000000000007 /* ArchiveBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveBrowserView.swift; sourceTree = "<group>"; };
+		160000000000000000000002 /* ArchiveDragSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveDragSource.swift; sourceTree = "<group>"; };
+		160000000000000000000003 /* ArchiveMenuBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveMenuBar.swift; sourceTree = "<group>"; };
+		160000000000000000000004 /* ArchiveQuickLook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveQuickLook.swift; sourceTree = "<group>"; };
 		150000000000000000000009 /* ArchiveOpeningView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveOpeningView.swift; sourceTree = "<group>"; };
 		151000000000000000000002 /* ArchiveMaintenanceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveMaintenanceView.swift; sourceTree = "<group>"; };
 		140000000000000000000001 /* ArchiveQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveQueue.swift; sourceTree = "<group>"; };
@@ -163,6 +171,7 @@
 				130000000000000000000004 /* ArchiveModel.swift */,
 				140000000000000000000001 /* ArchiveQueue.swift */,
 				150000000000000000000001 /* ArchiveBrowser.swift */,
+				160000000000000000000001 /* ArchiveDrop.swift */,
 				150000000000000000000002 /* ArchiveCatalog.swift */,
 				150000000000000000000008 /* ArchiveAssociations.swift */,
 				150000000000000000000003 /* ImageInterface.swift */,
@@ -215,6 +224,9 @@
 				130000000000000000000005 /* ArchiveView.swift */,
 				140000000000000000000002 /* ArchiveTasksView.swift */,
 				150000000000000000000007 /* ArchiveBrowserView.swift */,
+				160000000000000000000002 /* ArchiveDragSource.swift */,
+				160000000000000000000003 /* ArchiveMenuBar.swift */,
+				160000000000000000000004 /* ArchiveQuickLook.swift */,
 				150000000000000000000009 /* ArchiveOpeningView.swift */,
 				151000000000000000000002 /* ArchiveMaintenanceView.swift */,
 			);
@@ -362,6 +374,7 @@
 				140000000000000000000011 /* ArchiveQueue.swift in Sources */,
 				140000000000000000000012 /* ArchiveTasksView.swift in Sources */,
 				150000000000000000000011 /* ArchiveBrowser.swift in Sources */,
+				160000000000000000000011 /* ArchiveDrop.swift in Sources */,
 				150000000000000000000012 /* ArchiveCatalog.swift in Sources */,
 				150000000000000000000018 /* ArchiveAssociations.swift in Sources */,
 				150000000000000000000013 /* ImageInterface.swift in Sources */,
@@ -369,6 +382,9 @@
 				150000000000000000000015 /* DiskImageEngine.swift in Sources */,
 				150000000000000000000016 /* MountedContents.swift in Sources */,
 				150000000000000000000017 /* ArchiveBrowserView.swift in Sources */,
+				160000000000000000000012 /* ArchiveDragSource.swift in Sources */,
+				160000000000000000000013 /* ArchiveMenuBar.swift in Sources */,
+				160000000000000000000014 /* ArchiveQuickLook.swift in Sources */,
 				150000000000000000000019 /* ArchiveOpeningView.swift in Sources */,
 				151000000000000000000012 /* ArchiveMaintenanceView.swift in Sources */,
 				130000000000000000000016 /* ArchiveView.swift in Sources */,

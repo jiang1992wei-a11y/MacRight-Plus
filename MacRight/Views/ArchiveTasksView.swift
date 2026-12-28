@@ -29,6 +29,7 @@ struct ArchiveTasksView: View {
                 Button(action: newTask) { Label("新建任务", systemImage: "plus") }
                     .buttonStyle(.borderedProminent).disabled(queue.upgrading)
             }
+            ArchiveBulkControls(queue: queue)
             if queue.tasks.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "archivebox").font(.system(size: 36)).foregroundStyle(Color.accentColor)
@@ -79,6 +80,77 @@ struct ArchiveTasksView: View {
     private func promptIfNeeded() {
         guard passwordTask == nil, let id = needsPassword else { return }
         passwordTask = queue.tasks.first { $0.id == id }
+    }
+}
+
+// 任务中心和菜单栏共用同一套可用性与确认逻辑。确认只覆盖点按钮时看到的任务。
+@MainActor
+struct ArchiveBulkControls: View {
+    @ObservedObject var queue: ArchiveQueue
+    private struct Confirmation {
+        let cancelling: Bool
+        let attempts: Set<UUID>
+    }
+    @State private var pending: Confirmation?
+    @State private var skipped = Set<UUID>()
+
+    private func attempts(cancelling: Bool) -> Set<UUID> {
+        Set(queue.tasks.lazy.filter { cancelling ? $0.canCancel : $0.phase == .failed }.map(\.attempt))
+    }
+
+    var body: some View {
+        let canPause = queue.tasks.contains(where: \.canPause)
+        let canResume = queue.tasks.contains { $0.phase == .paused }
+        let cancellable = queue.tasks.contains(where: \.canCancel)
+        let failed = queue.tasks.contains { $0.phase == .failed }
+        let ids = pending.map { $0.attempts.intersection(attempts(cancelling: $0.cancelling)) } ?? []
+        if cancellable || failed {
+            VStack(alignment: .leading, spacing: 8) {
+                if let pending, !ids.isEmpty {
+                    Text(pending.cancelling ? "取消这 \(ids.count) 项任务？原文件和已完成的结果会保留。"
+                                            : "重试这 \(ids.count) 项失败任务？加密任务需分别输入密码。")
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("返回") { self.pending = nil }
+                        Button(pending.cancelling ? "确认取消" : "确认重试",
+                               role: pending.cancelling ? .destructive : nil) {
+                            if pending.cancelling { queue.cancelAll(attempts: ids) }
+                            else {
+                                queue.retryFailed(attempts: ids)
+                                skipped = ids.intersection(attempts(cancelling: false))
+                            }
+                            self.pending = nil
+                        }.disabled(ids.isEmpty || (!pending.cancelling && queue.upgrading))
+                    }
+                } else {
+                    HStack(spacing: 7) {
+                        if cancellable {
+                            Button("全部暂停") { queue.pauseAll() }
+                                .disabled(!canPause || queue.upgrading)
+                                .help("暂停排队和运行中的任务。正在创建的磁盘映像会继续处理。")
+                            Button("全部继续") { queue.resumeAll() }.disabled(!canResume)
+                            Button("全部取消…", role: .destructive) {
+                                pending = Confirmation(cancelling: true, attempts: attempts(cancelling: true))
+                            }
+                        }
+                        if failed {
+                            Button("重试失败项…") {
+                                skipped.removeAll()
+                                pending = Confirmation(cancelling: false, attempts: attempts(cancelling: false))
+                            }.disabled(queue.upgrading)
+                        }
+                    }
+                    let unresolved = skipped.isEmpty ? 0 : skipped.intersection(attempts(cancelling: false)).count
+                    if unresolved > 0 {
+                        Text("有 \(unresolved) 项未重新提交，请在任务中心检查原文件和目录权限。")
+                            .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .controlSize(.small)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onDisappear { pending = nil; skipped.removeAll() }
+        }
     }
 }
 
@@ -158,10 +230,12 @@ private struct ArchiveTaskRow: View {
                 HStack(spacing: 8) { actions }.fixedSize()
             }
             if task.phase == .running || task.phase == .paused || task.phase == .cancelling {
-                let displayed = task.copyFraction ?? task.progress
-                ProgressView(value: displayed < 0 ? nil : displayed)
-                    .progressViewStyle(.linear).tint(color)
-                    .accessibilityLabel(outputTitle + "进度")
+                let displayed = task.displayedProgress
+                if task.phase != .paused || displayed >= 0 {
+                    ProgressView(value: displayed < 0 ? nil : displayed)
+                        .progressViewStyle(.linear).tint(color)
+                        .accessibilityLabel(outputTitle + "进度")
+                }
                 HStack {
                     Text(task.stats).lineLimit(2)
                     Spacer()
@@ -202,8 +276,8 @@ private struct ArchiveTaskRow: View {
 
     @ViewBuilder private var actions: some View {
         switch task.phase {
-        case .running:
-            if !task.imageCreation { iconButton("暂停", symbol: "pause.fill") { queue.pause(task.id) } }
+        case .running, .waiting:
+            if task.canPause { iconButton("暂停", symbol: "pause.fill") { queue.pause(task.id) }.disabled(queue.upgrading) }
         case .paused:
             iconButton("继续", symbol: "play.fill") { queue.resume(task.id) }
         case .password:
@@ -215,7 +289,7 @@ private struct ArchiveTaskRow: View {
             if !task.results.isEmpty {
                 Button("在访达中显示") { queue.reveal(task.id) }.buttonStyle(.link)
             }
-        case .waiting, .cancelling: EmptyView()
+        case .cancelling: EmptyView()
         }
         if !task.phase.terminal && task.phase != .cancelling {
             iconButton("取消任务", symbol: "xmark") { confirmCancel = true }
@@ -242,7 +316,7 @@ private struct ArchivePasswordView: View {
     @State private var showPassword = false
     @FocusState private var focused: Bool
 
-    private var current: ArchiveTask? { queue.tasks.first { $0.id == task.id } }
+    private var current: ArchiveTask? { queue.tasks.first { $0.attempt == task.attempt } }
     private var reading: Bool { task.extracting || task.sourceUnlock || task.testing }
     private var mismatch: Bool { !reading && !password.utf8.elementsEqual(confirmation.utf8) }
 
@@ -270,8 +344,10 @@ private struct ArchivePasswordView: View {
             if !reading {
                 SecureField("再次输入密码", text: $confirmation).accessibilityLabel("确认密码")
             }
-            if task.batchCount > 1 {
+            if task.canSharePassword {
                 Toggle("本批次共用密码", isOn: $reuse)
+            } else if task.batchCount > 1 {
+                Text("批量重试时，请为每项任务分别输入密码。").font(.callout).foregroundStyle(.secondary)
             }
             if mismatch && !confirmation.isEmpty {
                 Text("两次输入的密码不一致。").foregroundStyle(.red)
@@ -287,11 +363,12 @@ private struct ArchivePasswordView: View {
                     if current?.phase != .password { dismiss() }
                 }
                 .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-                .disabled(password.isEmpty || mismatch)
+                .disabled(password.isEmpty || mismatch || current?.phase != .password)
             }
         }
         .padding(24).frame(width: 420)
         .onAppear { focused = true }
+        .onChange(of: current?.phase) { if $0 != .password { dismiss() } }
         .onDisappear { password = ""; confirmation = "" }
         .onChange(of: scenePhase) { if $0 != .active { showPassword = false } }
     }
@@ -300,6 +377,7 @@ private struct ArchivePasswordView: View {
 @MainActor
 struct ArchivePreferencesView: View {
     @EnvironmentObject private var store: MenuStore
+    @AppStorage(ArchiveMenuBar.preferenceKey) private var showMenuBar = false
     private var format: ArchiveFormat { ArchiveFormat(rawValue: store.config.archive.format) ?? .zip }
 
     private var defaultFormat: Binding<ArchiveFormat> {
@@ -356,6 +434,10 @@ struct ArchivePreferencesView: View {
                 }.pickerStyle(.segmented)
                 Toggle("完成后在访达中选中结果", isOn: store.binding(\.archive.selectResults))
                 Toggle("任务完成提醒", isOn: store.binding(\.archive.notify))
+                Toggle(isOn: $showMenuBar) {
+                    Text("在菜单栏显示任务进度")
+                    Text("关闭主窗口后仍可查看进度、控制任务或打开任务中心。仅在本机生效。")
+                }
             }
             Label("保留原文件 · 重名自动编号 · 不保存密码", systemImage: "checkmark.shield")
                 .font(.callout).foregroundStyle(.secondary)
