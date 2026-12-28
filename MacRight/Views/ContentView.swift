@@ -100,6 +100,7 @@ final class MenuStore: ObservableObject {
 
 enum Page: String, CaseIterable, Identifiable {
     case menu = "右键菜单", templates = "文件模板", apps = "应用管理", archives = "压缩与解压"
+    case tasks = "任务中心", archivePreferences = "压缩偏好"
     case general = "通用设置", backups = "配置管理", about = "关于"
     var id: String { rawValue }
     var symbol: String {
@@ -108,6 +109,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .templates: return "doc.on.doc"
         case .apps: return "square.grid.2x2"
         case .archives: return "archivebox"
+        case .tasks: return "list.bullet.rectangle"
+        case .archivePreferences: return "slider.horizontal.3"
         case .general: return "gearshape"
         case .backups: return "clock.arrow.circlepath"
         case .about: return "info.circle"
@@ -118,7 +121,9 @@ enum Page: String, CaseIterable, Identifiable {
         case .menu: return "调整顺序、分组、图标和显示条件。"
         case .templates: return "输入常用内容或导入文件，右键即可创建副本。"
         case .apps: return "选择打开文件或目录的应用。未安装的应用会自动隐藏。"
-        case .archives: return "支持 ZIP、7Z 和 TAR 系列，RAR 仅支持解压。原文件保留在原处。"
+        case .archives: return "多选可合并或分别压缩。解压分卷包时，只需选择 .001 首卷。"
+        case .tasks: return "关闭窗口后任务继续执行，任务记录仅保留在本次会话。"
+        case .archivePreferences: return "更改自动保存，应用于接下来的任务和访达菜单。"
         case .general: return "更改自动保存，下次打开右键菜单时生效。"
         case .backups: return "备份菜单、应用与模板，或从历史记录恢复。"
         case .about: return ""
@@ -154,6 +159,13 @@ struct ContentView: View {
                         .environmentObject(store).disabled(store.locked)
                 case .backups: BackupView().environmentObject(store)
                 case .archives: ArchiveView(model: archive)
+                case .tasks:
+                    ArchiveTasksView(queue: archive.queue) {
+                        archive.reset()
+                        page = .archives
+                    }
+                case .archivePreferences:
+                    ArchivePreferencesView().environmentObject(store).disabled(store.locked)
                 case .general: general.disabled(store.locked)
                 case .about: about
                 default:
@@ -175,11 +187,21 @@ struct ContentView: View {
             }
         }
         .onChange(of: store.locked) { if $0 { page = .backups } }
-        .onAppear { refreshStatus() }
+        .onAppear {
+            refreshStatus()
+            if store.busy == nil { archive.configure(store.config.archive) }
+            if archive.queue.activeCount > 0 { page = .tasks }
+        }
+        .onChange(of: store.config.archive) { prefs in archive.configure(prefs) }
+        .onChange(of: store.config.archive.notify) { enabled in
+            if enabled && page == .archivePreferences { archive.requestNotifications() }
+        }
+        .onChange(of: archive.submitted) { _ in page = .tasks }
         .onOpenURL { url in
             guard url.scheme == ArchiveRequest.scheme else { return }
             page = .archives
             archive.receive(url)
+            refreshStatus()
         }
         .onChange(of: page) { if $0 != .archives { archive.clearPasswords() } }
         .onDisappear { archive.clearPasswords() }
@@ -188,6 +210,18 @@ struct ContentView: View {
             Button("好") {}
         } message: { Text(archive.notice ?? "") }
         .onChange(of: phase) { if $0 == .active { refreshStatus() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshStatus()
+        }
+        .task {
+            // 安装器先启动宿主再异步启用扩展。冷启动只在宿主侧短暂复查，不轮询访达。
+            for delay in [1, 2, 4, 6] {
+                guard !enabled else { break }
+                do { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000) }
+                catch { return }
+                refreshStatus()
+            }
+        }
         .sheet(item: $editing) { item in
             EntryEditor(entry: item).environmentObject(store)
         }
@@ -238,7 +272,7 @@ struct ContentView: View {
                     Image(systemName: tab.symbol).font(.system(size: 15)).frame(width: 20)
                     Text(tab.rawValue).fontWeight(page == tab ? .semibold : .regular)
                     Spacer()
-                    if tab == .archives && archive.busy { ProgressView().controlSize(.small) }
+                    if tab == .tasks { QueueBadge(queue: archive.queue) }
                 }
                 .padding(.horizontal, 11).frame(height: 36)
                 .foregroundStyle(page == tab ? Color.accentColor : .primary)
@@ -327,5 +361,19 @@ struct ContentView: View {
                 }
             }.buttonStyle(.link)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// 只让任务计数观察队列，避免进度更新触发整个菜单编辑器重绘。
+private struct QueueBadge: View {
+    @ObservedObject var queue: ArchiveQueue
+
+    var body: some View {
+        if queue.activeCount > 0 {
+            Text(String(queue.activeCount)).font(.caption.monospacedDigit())
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                .accessibilityLabel("\(queue.activeCount) 项未完成")
+        }
     }
 }

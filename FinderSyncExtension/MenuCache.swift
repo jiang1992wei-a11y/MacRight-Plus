@@ -178,7 +178,9 @@ final class MenuCache {
     }
 
     func entry(for tag: Int) -> MenuEntry? {
-        routes.id(for: tag).flatMap { config.entry($0) }
+        guard let id = routes.id(for: tag), let entry = config.entry(id),
+              config.archive.fast || entry.archiveAction != .zip else { return nil }
+        return entry
     }
 
     private func build(_ context: MenuContext, action: Selector?) -> NSMenu {

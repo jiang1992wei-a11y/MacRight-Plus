@@ -1,7 +1,8 @@
 import AppKit
 
 enum ArchiveAction: String, Codable {
-    case zip, pack, encrypt, extract, here, unpack
+    // zip 是 1.3 已保存的快速压缩命令 ID，实际格式由偏好设置决定。
+    case zip, pack, encrypt, separate, extract, here, unpack
 
     var extracting: Bool { self == .extract || self == .here || self == .unpack }
 }
@@ -15,12 +16,16 @@ struct ArchiveRequest: Codable {
     let bookmark: Data?
     let created: Date
     static let scheme = "macright-archive"
-    private static let extensions = [".tar.bz2", ".tar.gz", ".tar.xz", ".tbz2", ".tgz", ".txz", ".tar", ".zip", ".7z", ".rar"]
+    private static let extensions = [".tar.bz2", ".tar.gz", ".tar.xz", ".tbz2", ".tgz", ".txz", ".tar",
+                                     ".zip", ".7z", ".rar", ".zip.001", ".7z.001"]
 
-    static func suffix(_ url: URL) -> String? {
-        let name = url.lastPathComponent.lowercased()
+    // 首卷带有完整复合后缀；在菜单阶段不枚举同目录中的其余分卷。
+    static func suffix(of filename: String) -> String? {
+        let name = filename.lowercased()
         return extensions.first { name.hasSuffix($0) && name.count > $0.count }
     }
+
+    static func suffix(_ url: URL) -> String? { suffix(of: url.lastPathComponent) }
 
     static func isArchive(_ url: URL) -> Bool { suffix(url) != nil }
 
@@ -47,8 +52,9 @@ struct ArchiveRequest: Codable {
         guard let parent = urls.first?.deletingLastPathComponent(), parent.isFileURL,
               !["/", "/Volumes"].contains(parent.path),
               urls.allSatisfy({ $0.isFileURL && $0.deletingLastPathComponent().path == parent.path }),
-              !action.extracting || (urls.count == 1 && isArchive(urls[0])) else {
-            throw SettingsError("请选择同一目录中的项目，解压时请选择一个压缩包。")
+              action != .separate || urls.count > 1,
+              !action.extracting || urls.allSatisfy({ !$0.hasDirectoryPath && isArchive($0) }) else {
+            throw SettingsError("请选择同一目录中的项目。批量解压仅支持压缩包或分卷的 .001 首卷。")
         }
         let dir = try directory(store)
         let fm = FileManager.default
@@ -87,7 +93,8 @@ struct ArchiveRequest: Codable {
         let r = try PropertyListDecoder().decode(Self.self, from: data)
         guard abs(r.created.timeIntervalSinceNow) < 300, r.parent.isFileURL,
               !["/", "/Volumes"].contains(r.parent.standardizedFileURL.path),
-              !r.names.isEmpty,
+              !r.names.isEmpty, r.action != .separate || r.names.count > 1,
+              !r.action.extracting || r.names.allSatisfy({ suffix(of: $0) != nil }),
               r.names.allSatisfy({ !["", ".", ".."].contains($0) && !$0.contains("/") && !$0.contains("\0") })
         else { throw invalid }
         return r

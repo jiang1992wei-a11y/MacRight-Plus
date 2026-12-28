@@ -26,10 +26,13 @@ struct ArchiveJob {
     let format: ArchiveFormat
     let level: ArchiveLevel
     let name: String
-    let password: String?
+    var password: String?
     let hideNames: Bool
     let extracting: Bool
     let here: Bool
+    var splitMB: Int? = nil
+    var smart = false
+    var clean = false
 }
 
 enum ArchiveFailure: LocalizedError {

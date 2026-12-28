@@ -20,16 +20,16 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate {
     let archive = ArchiveModel()
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard archive.busy else { return .terminateNow }
+        let queue = archive.queue
+        guard queue.activeCount > 0 else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = "当前任务尚未完成"
-        alert.informativeText = "可以关闭窗口让任务继续，也可以取消任务并退出。"
+        alert.messageText = "还有 \(queue.activeCount) 项任务未完成"
+        alert.informativeText = "关闭窗口后任务仍会继续。退出会取消所有未完成的任务，包括暂停和等待密码的任务。"
         alert.addButton(withTitle: "继续任务")
         alert.addButton(withTitle: "取消任务并退出")
         guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
-        guard archive.busy else { return .terminateNow }
-        archive.quitWhenStopped = true
-        archive.cancel()
+        guard queue.activeCount > 0 else { return .terminateNow }
+        queue.cancelAll { sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
 }

@@ -22,14 +22,14 @@ struct MenuContext {
     var filenames: [String] = []
     private(set) var siblingDirectory: URL?
     private(set) var isPreview = true
-    private(set) var singleArchive = false
+    private(set) var onlyArchives = false
 
-    init(scene: MenuScene, filenames: [String] = [], file: URL? = nil) {
+    init(scene: MenuScene, filenames: [String] = []) {
         self.scene = scene
         self.filenames = filenames
         // 真实菜单与预览共用一次后缀判断，菜单阶段不打开压缩包或启动引擎。
-        if scene == .file, let name = filenames.first {
-            singleArchive = ArchiveRequest.isArchive(file ?? URL(fileURLWithPath: "/" + name, isDirectory: false))
+        if (scene == .file || scene == .files) && !filenames.isEmpty {
+            onlyArchives = filenames.allSatisfy { ArchiveRequest.suffix(of: $0) != nil }
         }
     }
 
@@ -44,7 +44,7 @@ struct MenuContext {
         if selection.count == 1 { kind = files.isEmpty ? .folder : .file }
         else if files.isEmpty { kind = .folders }
         else { kind = files.count == selection.count ? .files : .mixed }
-        self.init(scene: kind, filenames: files.map(\.lastPathComponent), file: first)
+        self.init(scene: kind, filenames: files.map(\.lastPathComponent))
         isPreview = false
         // 只按所选条目的直接父目录判断，不跟随符号链接，也不把卷本身当作普通文件夹。
         let parent = first.deletingLastPathComponent()
@@ -67,7 +67,8 @@ extension MenuEntry {
     var supportedScenes: [MenuScene] {
         if let action = archiveAction {
             switch action {
-            case .extract, .here, .unpack: return [.file]
+            case .extract, .here, .unpack: return [.file, .files]
+            case .separate: return [.files, .folders, .mixed]
             case .zip, .pack, .encrypt: return [.file, .folder, .files, .folders, .mixed]
             }
         }
@@ -98,9 +99,9 @@ extension MenuEntry {
             guard context.isPreview || context.siblingDirectory != nil else { return false }
             switch action {
             case .extract, .here, .unpack:
-                guard context.singleArchive else { return false }
-            case .zip, .encrypt:
-                guard !context.singleArchive else { return false }
+                guard context.onlyArchives else { return false }
+            case .zip, .encrypt, .separate:
+                guard !context.onlyArchives else { return false }
             case .pack: break
             }
         }
@@ -157,19 +158,45 @@ struct MenuBlock: Identifiable {
 }
 
 extension Configuration {
+    // 仅改变菜单和预览的显示文字；配置中的自定义标题、操作 ID 与 tag 保持不变。
+    private func displayEntry(_ entry: MenuEntry, in context: MenuContext) -> MenuEntry {
+        guard context.scene.multiple || (entry.id == "archive.zip" && archive.format != "ZIP"),
+              let action = entry.archiveAction, entry.title == MenuEntry.archiveTitles[action] else { return entry }
+        var copy = entry
+        switch action {
+        case .zip:
+            copy.title = (context.scene.multiple ? "合并压缩为 " : "快速压缩为 ") + archive.format
+        case .extract where context.scene.multiple: copy.title = "分别解压到同名文件夹"
+        case .unpack where context.scene.multiple: copy.title = "批量解压选项…"
+        default: return entry
+        }
+        if entries.contains(where: { $0.title == copy.title }) {
+            let names = Set(entries.map(\.title))
+            let title = copy.title
+            var n = 2
+            while names.contains(copy.title) {
+                copy.title = "\(title) \(n)"
+                n += 1
+            }
+        }
+        return copy
+    }
+
     // 预览和 Finder 共享筛选、分隔线和空组处理。多选时简化单一命令。
     func menuBlocks(_ context: MenuContext, installed: ((MenuEntry) -> Bool)? = nil) -> [MenuBlock] {
         let grouped = Dictionary(grouping: entries, by: \.parent)
-        func show(_ entry: MenuEntry) -> Bool {
-            entry.matches(context) && (installed?(entry) ?? entry.available(terminal))
+        func visible(_ entry: MenuEntry) -> MenuEntry? {
+            guard entry.matches(context), archive.fast || entry.archiveAction != .zip,
+                  installed?(entry) ?? entry.available(terminal) else { return nil }
+            return displayEntry(entry, in: context)
         }
         var blocks: [MenuBlock] = []
         for root in grouped[""] ?? [] where root.matches(context) {
             if root.kind == .group {
-                let children = (grouped[root.id] ?? []).filter(show)
+                let children = (grouped[root.id] ?? []).compactMap(visible)
                 guard !children.isEmpty else { continue }
                 blocks.append(MenuBlock(group: root, items: children, nested: root.submenu && !context.scene.multiple))
-            } else if show(root) {
+            } else if let root = visible(root) {
                 if !blocks.isEmpty && blocks.last?.group == nil {
                     blocks[blocks.count - 1].items.append(root)
                 } else {

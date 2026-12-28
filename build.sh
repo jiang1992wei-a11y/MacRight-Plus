@@ -66,6 +66,9 @@ if [[ "${1:-}" == --test ]]; then
   swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/MacRight/ArchiveTypes.swift" "$PROJECT_DIR/MacRight/ArchiveEngine.swift" \
     "$PROJECT_DIR/Tests/ArchiveEngineTests.swift" -o "$TEST_DIR/archives"
   "$TEST_DIR/archives" "$TEST_DIR/Contents/MacOS/7zz"
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR"/Shared/*.swift "$PROJECT_DIR"/MacRight/Archive*.swift \
+    "$PROJECT_DIR/Tests/ArchiveQueueTests.swift" -o "$TEST_DIR/queue"
+  "$TEST_DIR/queue" "$TEST_DIR/Contents/MacOS/7zz"
   bash "$PROJECT_DIR/Tests/install.sh" "$TEST_DIR"
   exit 0
 fi
@@ -94,7 +97,9 @@ HOST_SOURCES=(
   "$PROJECT_DIR/MacRight/ArchiveTypes.swift"
   "$PROJECT_DIR/MacRight/ArchiveEngine.swift"
   "$PROJECT_DIR/MacRight/ArchiveModel.swift"
+  "$PROJECT_DIR/MacRight/ArchiveQueue.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveView.swift"
+  "$PROJECT_DIR/MacRight/Views/ArchiveTasksView.swift"
   "$PROJECT_DIR/Shared/Constants.swift"
   "$PROJECT_DIR/Shared/Preferences.swift"
   "$PROJECT_DIR/Shared/Backup.swift"

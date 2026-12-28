@@ -11,18 +11,43 @@ enum TerminalApp: String, Codable, CaseIterable, Identifiable {
     var displayName: String { self == .terminal ? "Terminal" : "iTerm2" }
 }
 
+// 与访达共享的仅是轻量偏好。密码、任务和临时目录授权不写入菜单或备份。
+struct ArchivePreferences: Codable, Equatable {
+    var format = "ZIP"
+    var level = 5
+    var location = "source"
+    var here = false
+    var smart = true
+    var clean = true
+    var fast = true
+    var selectResults = true
+    var notify = false
+    var limit = 2
+
+    func validate() throws {
+        guard ["ZIP", "7Z", "TAR", "TAR.GZ", "TAR.BZ2", "TAR.XZ"].contains(format),
+              [0, 1, 5, 9].contains(level),
+              ["source", "desktop", "downloads", "choose"].contains(location),
+              (1...3).contains(limit) else {
+            throw SettingsError("压缩格式、等级、保存位置或并行任务数无效。")
+        }
+    }
+}
+
 struct MenuEntry: Identifiable, Codable, Equatable {
     enum Kind: String, Codable { case command, group, template, application }
     static let newFolder = MenuEntry(id: "newFolder", title: "新建同级文件夹")
     private static let archiveCommands: [(ArchiveAction, String)] = [
         (.extract, "解压到同名文件夹"), (.here, "解压到当前位置"), (.unpack, "解压选项…"),
-        (.zip, "快速压缩为 ZIP"), (.pack, "压缩选项…"), (.encrypt, "加密压缩…")
+        (.zip, "快速压缩为 ZIP"), (.pack, "压缩选项…"), (.encrypt, "加密压缩…"),
+        (.separate, "分别压缩每个项目…")
     ]
     static let archiveEntries = [MenuEntry(id: "archives", kind: .group, title: "压缩与解压")]
         + archiveCommands.map { MenuEntry(id: "archive." + $0.0.rawValue, title: $0.1, parent: "archives") }
     private static let archiveActions: [String: ArchiveAction] = Dictionary(
         uniqueKeysWithValues: archiveCommands.map { ("archive." + $0.0.rawValue, $0.0) }
     )
+    static let archiveTitles = Dictionary(uniqueKeysWithValues: archiveCommands)
 
     var archiveAction: ArchiveAction? { kind == .command ? Self.archiveActions[id] : nil }
 
@@ -56,6 +81,7 @@ struct MenuEntry: Identifiable, Codable, Equatable {
             case "archive.here": return "arrow.down.to.line"
             case "archive.unpack", "archive.pack": return "slider.horizontal.3"
             case "archive.zip": return "archivebox"
+            case "archive.separate": return "square.stack.3d.up"
             case "archive.encrypt": return "lock"
             case "terminal", "cmux", "sh": return "terminal"
             case "vscode", "idea": return "chevron.left.forwardslash.chevron.right"
@@ -77,7 +103,7 @@ struct MenuEntry: Identifiable, Codable, Equatable {
 }
 
 struct Configuration: Codable, Equatable {
-    static let version = 4
+    static let version = 5
     var schemaVersion = version
     var automaticBackup = true
     var backupLimit = 10
@@ -86,6 +112,7 @@ struct Configuration: Codable, Equatable {
     var terminal: TerminalApp = .terminal
     var selectNewFile = true
     var showIcons = true
+    var archive = ArchivePreferences()
     var entries: [MenuEntry] = [
         MenuEntry(id: "copy", title: "复制完整路径"),
         .newFolder,
@@ -157,6 +184,7 @@ struct Configuration: Codable, Equatable {
         guard schemaVersion == Self.version, [5, 10, 20, 50].contains(backupLimit) else {
             throw SettingsError("配置版本或备份数量无效。")
         }
+        try archive.validate()
         let commands = Set(Configuration().entries.filter { $0.kind == .command }.map(\.id))
         guard Set(entries.filter { $0.kind == .command }.map(\.id)) == commands else {
             throw SettingsError("内置菜单命令缺失或无效。")
@@ -269,6 +297,11 @@ extension Configuration {
         let defaults: [String: Any] = ["selectNewFile": true, "showIcons": true, "terminal": "Terminal",
                                        "automaticBackup": true, "backupLimit": 10]
         for (key, value) in defaults where plist[key] == nil { plist[key] = value }
+        if version < 5, plist["archive"] == nil {
+            let prefs = ArchivePreferences(selectResults: plist["selectNewFile"] as? Bool ?? true)
+            let data = try PropertyListEncoder().encode(prefs)
+            plist["archive"] = try PropertyListSerialization.propertyList(from: data, format: nil)
+        }
         let entryDefaults: [String: Any] = ["parent": "", "enabled": true, "submenu": false,
                                             "filename": "", "bundleID": "", "useDirectory": false]
         for i in rows.indices {
@@ -288,11 +321,13 @@ extension Configuration {
             let copy = config.entries.firstIndex { $0.id == "copy" && $0.parent.isEmpty }
             config.entries.insert(folder, at: copy.map { $0 + 1 } ?? 0)
         }
-        if version < 4 {
+        if version < 5 {
             // 固定 ID 保持路由稳定。遇到用户已有的同名菜单时只给新增项编号。
             var names = Set(config.entries.map(\.title))
             let existing = Set(config.entries.map(\.id))
-            var added = MenuEntry.archiveEntries.filter { !existing.contains($0.id) }
+            var added = MenuEntry.archiveEntries.filter {
+                !existing.contains($0.id) && (version < 4 || $0.archiveAction == .separate)
+            }
             for i in added.indices {
                 let name = added[i].title
                 var number = 2
@@ -301,8 +336,16 @@ extension Configuration {
                     number += 1
                 }
             }
-            let tools = config.entries.firstIndex { $0.id == "tools" } ?? config.entries.endIndex
-            config.entries.insert(contentsOf: added, at: tools)
+            if version == 4, let pack = config.entries.firstIndex(where: { $0.archiveAction == .pack }) {
+                // v4 可以删除默认分组或把子项移到其他位置，跟随“压缩选项”的实际层级。
+                let parent = config.entries[pack].parent
+                for i in added.indices { added[i].parent = parent }
+                let anchor = config.entries.lastIndex { $0.parent == parent && $0.archiveAction != nil } ?? pack
+                config.entries.insert(contentsOf: added, at: anchor + 1)
+            } else {
+                let tools = config.entries.firstIndex { $0.id == "tools" } ?? config.entries.endIndex
+                config.entries.insert(contentsOf: added, at: tools)
+            }
         }
         try config.validate()
         return config

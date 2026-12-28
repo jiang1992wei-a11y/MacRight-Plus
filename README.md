@@ -28,11 +28,13 @@ By default, Finder selects the new file or folder. Press Return to rename it. Mu
 
 ## Archive tools
 
-Right-click items in one folder to create a single ZIP or choose compression settings. Encrypted creation defaults to 7Z with hidden names. ZIP keeps names visible and requires printable ASCII passwords. Use 7Z for Unicode passwords. Right-click one archive to extract beside it, into a new folder, or to a chosen destination. The app displays progress, cancellation and password prompts. It may request folder access.
+Right-click items in one folder to create one archive or a separate archive per item. Encrypted creation defaults to 7Z with hidden names. ZIP keeps names visible and requires printable ASCII passwords. Use 7Z for Unicode passwords. ZIP and 7Z can be split into volumes of 1–65536 MiB. Keep all parts together and select just the first volume (`.zip.001` or `.7z.001`) to extract.
 
-The app handles one job at a time. Originals are retained and collisions get a numbered suffix. Archives with unsafe paths, symbolic links, hard links or special files are rejected. Extraction checks for up to 200,000 entries, 256 path components and 256 GiB of declared data, subject to available disk space. Compressed TAR formats need space for an intermediate TAR.
+Select multiple archives to extract them together or into individual folders. Smart extraction avoids nesting a single matching top-level folder inside a second folder of the same name. The task center supports pause, resume, cancel, retry, batch password prompts and result selection. Configure 1–3 simultaneous jobs (default 2), default formats and locations, metadata filtering and completion notifications in archive preferences. The app may request folder access.
 
-Saving menu changes upgrades older configurations to schema v4. Export settings before upgrading if you plan to restore them in older versions.
+Originals are retained and collisions get a numbered suffix. Archives with unsafe paths, symbolic links, hard links or special files are rejected. Extraction checks for up to 200,000 entries, 256 path components and 256 GiB of declared data, subject to available disk space. Compressed TAR formats need space for an intermediate TAR.
+
+Saving menu or archive preferences upgrades older configurations to schema v5. Export settings before upgrading if you plan to restore them in older versions.
 
 ## Screenshots
 

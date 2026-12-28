@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		140000000000000000000011 /* ArchiveQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 140000000000000000000001 /* ArchiveQueue.swift */; };
+		140000000000000000000012 /* ArchiveTasksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 140000000000000000000002 /* ArchiveTasksView.swift */; };
 		130000000000000000000011 /* ArchiveRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130000000000000000000001 /* ArchiveRequest.swift */; };
 		130000000000000000000012 /* ArchiveRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130000000000000000000001 /* ArchiveRequest.swift */; };
 		130000000000000000000013 /* ArchiveTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130000000000000000000002 /* ArchiveTypes.swift */; };
@@ -61,6 +63,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		140000000000000000000001 /* ArchiveQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveQueue.swift; sourceTree = "<group>"; };
+		140000000000000000000002 /* ArchiveTasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveTasksView.swift; sourceTree = "<group>"; };
 		130000000000000000000001 /* ArchiveRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveRequest.swift; sourceTree = "<group>"; };
 		130000000000000000000002 /* ArchiveTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveTypes.swift; sourceTree = "<group>"; };
 		130000000000000000000003 /* ArchiveEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveEngine.swift; sourceTree = "<group>"; };
@@ -134,6 +138,7 @@
 				130000000000000000000002 /* ArchiveTypes.swift */,
 				130000000000000000000003 /* ArchiveEngine.swift */,
 				130000000000000000000004 /* ArchiveModel.swift */,
+				140000000000000000000001 /* ArchiveQueue.swift */,
 				FCFFCB1E0901CD532913F4E8 /* Views */,
 			);
 			path = MacRight;
@@ -178,6 +183,7 @@
 				DE8888888888888888888880 /* MenuWorkspace.swift */,
 				C96F54CAFBF9218035FECCCA /* SettingsView.swift */,
 				130000000000000000000005 /* ArchiveView.swift */,
+				140000000000000000000002 /* ArchiveTasksView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -306,6 +312,8 @@
 				130000000000000000000013 /* ArchiveTypes.swift in Sources */,
 				130000000000000000000014 /* ArchiveEngine.swift in Sources */,
 				130000000000000000000015 /* ArchiveModel.swift in Sources */,
+				140000000000000000000011 /* ArchiveQueue.swift in Sources */,
+				140000000000000000000012 /* ArchiveTasksView.swift in Sources */,
 				130000000000000000000016 /* ArchiveView.swift in Sources */,
 				370FC535A8D3844247E2F30E /* SettingsView.swift in Sources */,
 			);
