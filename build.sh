@@ -53,6 +53,19 @@ fi
 SDK_PATH=$(select_sdk)
 echo "==> Using SDK: $SDK_PATH"
 SWIFT_FLAGS=(-sdk "$SDK_PATH" -target "$TARGET")
+ARCHIVE_SOURCES=(
+  "$PROJECT_DIR/MacRight/ArchiveTypes.swift"
+  "$PROJECT_DIR/MacRight/ArchiveEngine.swift"
+  "$PROJECT_DIR/MacRight/ArchiveModel.swift"
+  "$PROJECT_DIR/MacRight/ArchiveQueue.swift"
+  "$PROJECT_DIR/MacRight/ArchiveBrowser.swift"
+  "$PROJECT_DIR/MacRight/ArchiveCatalog.swift"
+  "$PROJECT_DIR/MacRight/ArchiveAssociations.swift"
+  "$PROJECT_DIR/MacRight/ImageInterface.swift"
+  "$PROJECT_DIR/MacRight/DiskImageClient.swift"
+  "$PROJECT_DIR/MacRight/DiskImageEngine.swift"
+  "$PROJECT_DIR/MacRight/MountedContents.swift"
+)
 
 if [[ "${1:-}" == --test ]]; then
   TMPDIR=${TMPDIR:-/tmp}
@@ -66,9 +79,18 @@ if [[ "${1:-}" == --test ]]; then
   swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/MacRight/ArchiveTypes.swift" "$PROJECT_DIR/MacRight/ArchiveEngine.swift" \
     "$PROJECT_DIR/Tests/ArchiveEngineTests.swift" -o "$TEST_DIR/archives"
   "$TEST_DIR/archives" "$TEST_DIR/Contents/MacOS/7zz"
-  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR"/Shared/*.swift "$PROJECT_DIR"/MacRight/Archive*.swift \
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/MacRight/ArchiveTypes.swift" "$PROJECT_DIR/MacRight/ArchiveEngine.swift" \
+    "$PROJECT_DIR/MacRight/MountedContents.swift" "$PROJECT_DIR/Tests/MountedContentsTests.swift" -o "$TEST_DIR/mounted"
+  "$TEST_DIR/mounted"
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/MacRight/ArchiveTypes.swift" "$PROJECT_DIR/MacRight/DiskImageEngine.swift" \
+    "$PROJECT_DIR/Tests/DiskImageTests.swift" -o "$TEST_DIR/images"
+  "$TEST_DIR/images"
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR"/Shared/*.swift "${ARCHIVE_SOURCES[@]}" \
     "$PROJECT_DIR/Tests/ArchiveQueueTests.swift" -o "$TEST_DIR/queue"
   "$TEST_DIR/queue" "$TEST_DIR/Contents/MacOS/7zz"
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR"/Shared/*.swift "$PROJECT_DIR/MacRight/ArchiveAssociations.swift" \
+    "$PROJECT_DIR/Tests/ArchiveAssociationTests.swift" -o "$TEST_DIR/associations"
+  "$TEST_DIR/associations" "$PROJECT_DIR/MacRight/Info.plist"
   bash "$PROJECT_DIR/Tests/install.sh" "$TEST_DIR"
   exit 0
 fi
@@ -94,12 +116,11 @@ mkdir -p "$EXT_DIR/MacOS" "$EXT_DIR/Resources/Templates"
 
 HOST_SOURCES=(
   "$PROJECT_DIR/Shared/ArchiveRequest.swift"
-  "$PROJECT_DIR/MacRight/ArchiveTypes.swift"
-  "$PROJECT_DIR/MacRight/ArchiveEngine.swift"
-  "$PROJECT_DIR/MacRight/ArchiveModel.swift"
-  "$PROJECT_DIR/MacRight/ArchiveQueue.swift"
+  "${ARCHIVE_SOURCES[@]}"
   "$PROJECT_DIR/MacRight/Views/ArchiveView.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveTasksView.swift"
+  "$PROJECT_DIR/MacRight/Views/ArchiveBrowserView.swift"
+  "$PROJECT_DIR/MacRight/Views/ArchiveOpeningView.swift"
   "$PROJECT_DIR/Shared/Constants.swift"
   "$PROJECT_DIR/Shared/Preferences.swift"
   "$PROJECT_DIR/Shared/Backup.swift"
@@ -166,6 +187,7 @@ echo -n "APPL????" > "$APP_DIR/PkgInfo"
 
 echo "==> Signing and verifying..."
 /bin/bash "$PROJECT_DIR/Scripts/embed-7zip.sh" "$APP_DIR"
+/bin/bash "$PROJECT_DIR/Scripts/embed-images.sh" "$APP_DIR" "$SDK_PATH" "$VERSION" "$BUILD_NUMBER"
 codesign --force --sign - --entitlements "$PROJECT_DIR/FinderSyncExtension/FinderSyncExtension.entitlements" "$APP/$PLUGIN"
 codesign --force --sign - --entitlements "$PROJECT_DIR/MacRight/MacRight.entitlements" "$APP"
 codesign --verify --deep --strict "$APP"

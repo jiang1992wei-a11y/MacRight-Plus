@@ -33,6 +33,25 @@ struct ArchiveJob {
     var splitMB: Int? = nil
     var smart = false
     var clean = false
+    var selectedPaths: [String]? = nil
+    var converting = false
+    var sourcePassword: String? = nil
+    var testing = false
+    var image: ImageCreation? = nil
+    var mountedRoot: URL? = nil
+}
+
+struct ArchiveMember: Identifiable, Hashable, Sendable {
+    let path: String
+    let isDirectory: Bool
+    let size: Int64
+    var encrypted = false
+    var id: String { path }
+}
+
+struct ImageCreation: Sendable {
+    let format: String
+    let mode: String
 }
 
 enum ArchiveFailure: LocalizedError {

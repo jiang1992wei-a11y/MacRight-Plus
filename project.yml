@@ -45,6 +45,9 @@ targets:
       - name: Embed 7-Zip
         basedOnDependencyAnalysis: false
         script: /bin/bash "$SRCROOT/Scripts/embed-7zip.sh" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH"
+      - name: Embed Disk Images XPC
+        basedOnDependencyAnalysis: false
+        script: /bin/bash "$SRCROOT/Scripts/embed-images.sh" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH"
 
   FinderSyncExtension:
     type: app-extension

@@ -100,7 +100,7 @@ final class MenuStore: ObservableObject {
 
 enum Page: String, CaseIterable, Identifiable {
     case menu = "右键菜单", templates = "文件模板", apps = "应用管理", archives = "压缩与解压"
-    case tasks = "任务中心", archivePreferences = "压缩偏好"
+    case images = "磁盘映像", tasks = "任务中心", archivePreferences = "压缩偏好"
     case general = "通用设置", backups = "配置管理", about = "关于"
     var id: String { rawValue }
     var symbol: String {
@@ -109,6 +109,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .templates: return "doc.on.doc"
         case .apps: return "square.grid.2x2"
         case .archives: return "archivebox"
+        case .images: return "opticaldisc"
         case .tasks: return "list.bullet.rectangle"
         case .archivePreferences: return "slider.horizontal.3"
         case .general: return "gearshape"
@@ -121,7 +122,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .menu: return "调整顺序、分组、图标和显示条件。"
         case .templates: return "输入常用内容或导入文件，右键即可创建副本。"
         case .apps: return "选择打开文件或目录的应用。未安装的应用会自动隐藏。"
-        case .archives: return "多选可合并或分别压缩。解压分卷包时，只需选择 .001 首卷。"
+        case .archives: return "可预览内容、提取指定文件或转换格式。分卷包只需选择 .001 首卷。"
+        case .images: return "创建、浏览和验证 DMG 或 ISO 映像，也可挂载到访达。"
         case .tasks: return "关闭窗口后任务继续执行，任务记录仅保留在本次会话。"
         case .archivePreferences: return "更改自动保存，应用于接下来的任务和访达菜单。"
         case .general: return "更改自动保存，下次打开右键菜单时生效。"
@@ -134,6 +136,8 @@ enum Page: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @ObservedObject var archive: ArchiveModel
     @StateObject private var store = MenuStore()
+    @StateObject private var inbox = ArchiveFileInbox()
+    @AppStorage(ArchiveOpenMode.preferenceKey) private var openMode = ArchiveOpenMode.folder
     @Environment(\.scenePhase) private var phase
     @State private var enabled = false
     @State private var page = Page.menu
@@ -158,7 +162,7 @@ struct ContentView: View {
                     MenuWorkspace(editing: $editing, preview: $preview)
                         .environmentObject(store).disabled(store.locked)
                 case .backups: BackupView().environmentObject(store)
-                case .archives: ArchiveView(model: archive)
+                case .archives, .images: ArchiveView(model: archive)
                 case .tasks:
                     ArchiveTasksView(queue: archive.queue) {
                         archive.reset()
@@ -198,12 +202,25 @@ struct ContentView: View {
         }
         .onChange(of: archive.submitted) { _ in page = .tasks }
         .onOpenURL { url in
-            guard url.scheme == ArchiveRequest.scheme else { return }
-            page = .archives
-            archive.receive(url)
-            refreshStatus()
+            if url.scheme == ArchiveRequest.scheme {
+                // 保留访达扩展的单次交接校验，右键命令不等待双击合并窗口。
+                archive.receive(url)
+                page = archive.mode.image ? .images : .archives
+                refreshStatus()
+            } else if url.isFileURL {
+                inbox.receive(url) { files in
+                    do {
+                        // 冷启动时设置页可能仍在异步读取配置。
+                        archive.configure(try Preferences.shared.menuConfiguration().archive)
+                        let prior = archive.submitted
+                        archive.openFiles(files, mode: openMode)
+                        if prior != archive.submitted { page = .tasks }
+                        else { page = archive.mode.image ? .images : .archives }
+                    } catch { archive.notice = error.localizedDescription }
+                }
+            }
         }
-        .onChange(of: page) { if $0 != .archives { archive.clearPasswords() } }
+        .onChange(of: page) { if $0 != .archives && $0 != .images { archive.clearPasswords() } }
         .onDisappear { archive.clearPasswords() }
         .alert("压缩与解压", isPresented: Binding(get: { archive.notice != nil },
                                               set: { if !$0 { archive.notice = nil } })) {
@@ -238,11 +255,11 @@ struct ContentView: View {
     private func refreshStatus() { enabled = FIFinderSyncController.isExtensionEnabled }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
                 Text("MacRight+").font(.system(size: 19, weight: .bold))
-            }.padding(.bottom, 22)
+            }.padding(.bottom, 12)
             forPages
             Spacer()
             Divider().padding(.bottom, 10)
@@ -266,6 +283,8 @@ struct ContentView: View {
         ForEach(Page.allCases) { tab in
             if tab == .general { Divider().padding(.vertical, 10) }
             Button {
+                if tab == .images && !archive.mode.image { archive.setMode(.makeImage) }
+                if tab == .archives && archive.mode.image { archive.setMode(.pack) }
                 page = tab
             } label: {
                 HStack(spacing: 10) {
@@ -361,6 +380,28 @@ struct ContentView: View {
                 }
             }.buttonStyle(.link)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// SwiftUI 为每个文档分发一次 onOpenURL。合并同一批访达选择，在授权面板关闭后再处理下一批。
+@MainActor
+private final class ArchiveFileInbox: ObservableObject {
+    private var pending: [URL] = []
+    private var draining = false
+
+    func receive(_ url: URL, deliver: @escaping @MainActor ([URL]) -> Void) {
+        pending.append(url)
+        guard !draining else { return }
+        draining = true
+        Task { @MainActor in
+            defer { draining = false }
+            while !pending.isEmpty {
+                try? await Task.sleep(nanoseconds: 65_000_000)
+                let files = pending
+                pending.removeAll()
+                deliver(files)
+            }
+        }
     }
 }
 

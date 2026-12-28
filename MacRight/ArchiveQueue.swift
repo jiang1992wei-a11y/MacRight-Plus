@@ -16,6 +16,10 @@ struct ArchiveTask: Identifiable {
     let extracting: Bool
     var encrypted: Bool
     let batchCount: Int
+    var testing = false
+    var converting = false
+    var imageCreation = false
+    var sourceUnlock = false
     var phase: ArchivePhase = .waiting
     var progress: Double = -1
     var stats = ""
@@ -42,6 +46,8 @@ final class ArchiveQueue: ObservableObject {
         var job: ArchiveJob
         let access: ArchiveDirectoryAccess?
         var engine: ArchiveEngine?
+        var imageEngine: DiskImageEngine?
+        var imageClient: DiskImageClient?
         var start = Date()
         var elapsed: TimeInterval = 0
         var size: Int64 = 0
@@ -56,7 +62,15 @@ final class ArchiveQueue: ObservableObject {
 
         func clearSecrets() {
             job.password = nil
+            job.sourcePassword = nil
             retryPassword = nil
+        }
+
+        func cancel() {
+            clearSecrets()
+            imageClient?.cancel()
+            imageEngine?.cancel()
+            engine?.cancel()
         }
     }
 
@@ -94,14 +108,21 @@ final class ArchiveQueue: ObservableObject {
         let added = jobs.map { job -> ArchiveTask in
             let id = UUID()
             let input = job.inputs.count == 1 ? job.inputs[0].lastPathComponent : "\(job.inputs.count) 个项目"
-            let title = job.extracting ? input : job.name + "." + job.format.suffix
-            let method = job.extracting ? (job.here ? "当前位置" : "同名文件夹") : job.format.rawValue
+            let suffix = job.image?.format.lowercased() ?? job.format.suffix
+            let title = job.extracting || job.testing ? input : job.name + "." + suffix
+            let method: String
+            if let image = job.image { method = "创建 " + image.format }
+            else if job.testing { method = "完整性测试" }
+            else if job.converting { method = input + " → " + job.format.rawValue }
+            else if job.selectedPaths != nil { method = "选择性提取" }
+            else { method = job.extracting ? (job.here ? "当前位置" : "同名文件夹") : job.format.rawValue }
             let volume = job.splitMB.map { " · 每卷 \($0) MiB" } ?? ""
             let detail = method + volume + " · " + job.destination.path
             work[id] = Work(job, batch: batch, access: access)
             fifo.append(id)
             return ArchiveTask(id: id, title: title, detail: detail, extracting: job.extracting,
-                               encrypted: !job.extracting && job.password != nil, batchCount: jobs.count)
+                               encrypted: !job.extracting && job.password != nil, batchCount: jobs.count,
+                               testing: job.testing, converting: job.converting, imageCreation: job.image != nil)
         }
         tasks.insert(contentsOf: added, at: 0)
         schedule()
@@ -132,20 +153,42 @@ final class ArchiveQueue: ObservableObject {
             item.start = Date()
             item.elapsed = 0
             item.size = 0
-            item.attemptedPassword = job.password != nil
+            item.attemptedPassword = job.converting ? job.sourcePassword != nil : job.password != nil
             item.clearSecrets()
+            // 转换时旧包口令与新包密码必须分开。等待旧包口令时仅为本任务保留目标密码。
+            if job.converting { item.job.password = job.password }
+            let disk = job.image != nil ? DiskImageEngine() : nil
+            let client = job.image != nil || job.mountedRoot != nil ? DiskImageClient() : nil
+            item.imageEngine = disk
+            item.imageClient = client
             tasks[i].phase = .running
             tasks[i].stats = job.extracting ? "正在检查压缩包…" : "正在检查所选项目…"
             worker.async { [weak self] in
                 let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .suddenTerminationDisabled],
                                                                      reason: "MacRight+ 压缩与解压")
                 defer { ProcessInfo.processInfo.endActivity(activity) }
-                let result = Result {
-                    try engine.run(job, onTotalBytes: { bytes in
-                        DispatchQueue.main.async { [weak self] in self?.work[id]?.size = bytes }
-                    }) { value in
-                        DispatchQueue.main.async { [weak self] in self?.update(id, progress: value) }
+                let progress: (Double) -> Void = { [weak self] value in
+                    DispatchQueue.main.async { [weak self] in self?.update(id, progress: value) }
+                }
+                let result = Result { () throws -> [URL] in
+                    if let image = job.image, let disk, let client {
+                        disk.expand = { url, _ in
+                            _ = try client.run(ImageRequest(action: .expandNewImage, source: url))
+                        }
+                        let result = try disk.create(inputs: job.inputs, destination: job.destination,
+                                                     name: job.name, format: image.format, mode: image.mode,
+                                                     password: job.password, progress: progress)
+                        return [result]
                     }
+                    if let root = job.mountedRoot, let client, let image = job.inputs.first {
+                        guard try client.contains(image, mount: root) else {
+                            throw ArchiveFailure.message("挂载状态已变化，请重新浏览磁盘映像。")
+                        }
+                        return try engine.extractMounted(job, progress: progress)
+                    }
+                    return try engine.run(job, onTotalBytes: { bytes in
+                        DispatchQueue.main.async { [weak self] in self?.work[id]?.size = bytes }
+                    }, progress: progress)
                 }
                 DispatchQueue.main.async { [weak self] in self?.complete(id, result) }
             }
@@ -172,15 +215,18 @@ final class ArchiveQueue: ObservableObject {
     private func complete(_ id: UUID, _ result: Result<[URL], Error>) {
         guard let i = index(id), let item = work[id] else { return }
         item.engine = nil
+        item.imageEngine = nil
+        item.imageClient = nil
         tasks[i].stats = ""
         switch result {
         case .success(let urls):
             tasks[i].results = urls
             tasks[i].phase = .finished
             tasks[i].progress = 1
-            tasks[i].stats = "\(urls.count) 个项目"
-        case .failure(ArchiveFailure.password) where item.job.extracting && tasks[i].phase != .cancelling:
-            tasks[i].encrypted = true
+            tasks[i].stats = item.job.testing ? "完整性测试通过" : "\(urls.count) 个项目"
+        case .failure(ArchiveFailure.password) where (item.job.extracting || item.job.converting || item.job.testing) && tasks[i].phase != .cancelling:
+            if !item.job.converting { tasks[i].encrypted = true }
+            tasks[i].sourceUnlock = item.job.converting
             if let candidate = item.retryPassword {
                 item.job.password = candidate
                 item.retryPassword = nil
@@ -189,6 +235,8 @@ final class ArchiveQueue: ObservableObject {
             }
             tasks[i].phase = .password
             tasks[i].error = item.attemptedPassword ? "密码不正确或文件损坏，请重试。" : ""
+            schedule()
+            return
         case .failure(ArchiveFailure.cancelled):
             tasks[i].phase = .cancelled
         case .failure(let failure):
@@ -221,7 +269,7 @@ final class ArchiveQueue: ObservableObject {
     }
 
     func pause(_ id: UUID) {
-        guard let i = index(id), tasks[i].phase == .running, let item = work[id] else { return }
+        guard let i = index(id), tasks[i].phase == .running, let item = work[id], item.job.image == nil else { return }
         item.elapsed += Date().timeIntervalSince(item.start)
         item.engine?.pause()
         tasks[i].phase = .paused
@@ -238,10 +286,9 @@ final class ArchiveQueue: ObservableObject {
 
     func cancel(_ id: UUID) {
         guard let i = index(id), let item = work[id], !tasks[i].phase.terminal else { return }
-        item.clearSecrets()
-        if let engine = item.engine {
+        item.cancel()
+        if item.engine != nil {
             tasks[i].phase = .cancelling
-            engine.cancel()
         } else {
             fifo.removeAll { $0 == id }
             tasks[i].phase = .cancelled
@@ -256,10 +303,9 @@ final class ArchiveQueue: ObservableObject {
         fifo.removeAll()
         let ids = tasks.filter { !$0.phase.terminal }.map(\.id)
         for id in ids {
-            work[id]?.clearSecrets()
-            if let i = index(id), let engine = work[id]?.engine {
+            work[id]?.cancel()
+            if let i = index(id), work[id]?.engine != nil {
                 tasks[i].phase = .cancelling
-                engine.cancel()
             } else if let i = index(id) {
                 tasks[i].phase = .cancelled
             }
@@ -278,6 +324,7 @@ final class ArchiveQueue: ObservableObject {
 
     func retry(_ id: UUID) {
         guard let i = index(id), [.failed, .cancelled].contains(tasks[i].phase) else { return }
+        tasks[i].sourceUnlock = false
         if tasks[i].encrypted {
             tasks[i].phase = .password
             tasks[i].error = ""
@@ -288,9 +335,10 @@ final class ArchiveQueue: ObservableObject {
     // 口令只传递给同批次需要密码的任务。正在检测的包若无需密码，结果返回后即丢弃候选。
     func unlock(_ id: UUID, password: String, reuse: Bool) {
         guard let index = index(id), tasks[index].phase == .password, let source = work[id] else { return }
-        let limit = source.job.extracting ? ArchiveEngine.extractionPasswordLimit : ArchiveEngine.creationPasswordLimit
+        let reading = source.job.extracting || source.job.testing || tasks[index].sourceUnlock
+        let limit = reading ? ArchiveEngine.extractionPasswordLimit : ArchiveEngine.creationPasswordLimit
         guard !password.isEmpty, password.utf16.count <= limit, password.rangeOfCharacter(from: .controlCharacters) == nil,
-              source.job.extracting || source.job.format != .zip || password.utf8.allSatisfy({ (32...126).contains($0) }) else {
+              reading || source.job.image != nil || source.job.format != .zip || password.utf8.allSatisfy({ (32...126).contains($0) }) else {
             tasks[index].error = "密码格式不符合要求，最多 \(limit) 个 UTF-16 编码单元。创建 ZIP 请使用可打印的半角字符。"
             return
         }
@@ -298,7 +346,8 @@ final class ArchiveQueue: ObservableObject {
             guard let item = work[tasks[i].id], item.batch == source.batch, i == index || reuse else { continue }
             switch tasks[i].phase {
             case .password:
-                item.job.password = password
+                if tasks[i].sourceUnlock { item.job.sourcePassword = password }
+                else { item.job.password = password }
                 requeue(i)
             case .waiting where item.job.extracting && item.job.password == nil:
                 item.job.password = password

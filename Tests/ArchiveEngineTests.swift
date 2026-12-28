@@ -35,7 +35,7 @@ struct ArchiveEngineTests {
         func perform(_ job: ArchiveJob) throws -> [URL] {
             var last = -1.0
             let urls = try engine().run(job) { last = $0 }
-            require(last == 1 && !urls.isEmpty)
+            require(last == 1 && urls.isEmpty == job.testing)
             return urls
         }
         func expectFailure(_ job: ArchiveJob, password: Bool = false) throws {
@@ -58,6 +58,21 @@ struct ArchiveEngineTests {
             tar.waitUntilExit()
             require(tar.terminationStatus == 0)
         }
+        func listFails(_ source: URL, password: Bool = false) throws {
+            do {
+                _ = try engine().list(source, password: nil)
+                fatalError("Unexpectedly opened archive")
+            } catch ArchiveFailure.password { require(password) }
+            catch { require(!password) }
+        }
+        func verify(_ source: URL, password: String? = nil) throws {
+            var job = extract(source, password)
+            job.testing = true
+            let before = Set(try fm.contentsOfDirectory(atPath: base.path))
+            _ = try perform(job)
+            try require(Set(fm.contentsOfDirectory(atPath: base.path)) == before)
+        }
+        let leaf = "设计 稿/中文.txt"
         for type in ArchiveFormat.allCases {
             let url = try perform(pack(type))[0]
             require(url.lastPathComponent == "打包 测试." + type.suffix)
@@ -65,18 +80,101 @@ struct ArchiveEngineTests {
             try require(Data(contentsOf: result.appendingPathComponent("设计 稿/中文.txt")) == content)
             try require(Data(contentsOf: result.appendingPathComponent(special.lastPathComponent)) == Data([0, 1, 255]))
             require(fm.fileExists(atPath: result.appendingPathComponent("设计 稿/空目录").path))
+            let members = try engine().list(url, password: nil)
+            require(members.count == 4 && members.contains(ArchiveMember(path: leaf, isDirectory: false, size: Int64(content.count))))
+            require(members.contains { $0.path == "设计 稿/空目录" && $0.isDirectory })
+            var partial = extract(url)
+            partial.selectedPaths = [leaf]
+            let onlyFile = try perform(partial)[0]
+            try require(Data(contentsOf: onlyFile.appendingPathComponent(leaf)) == content)
+            require(!fm.fileExists(atPath: onlyFile.appendingPathComponent("设计 稿/空目录").path))
+            require(!fm.fileExists(atPath: onlyFile.appendingPathComponent(special.lastPathComponent).path))
+            partial.selectedPaths = [special.lastPathComponent]
+            let literal = try perform(partial)[0]
+            try require(fm.contentsOfDirectory(atPath: literal.path) == [special.lastPathComponent])
+            partial.selectedPaths = ["设计 稿", leaf]
+            let subtree = try perform(partial)[0]
+            try require(Data(contentsOf: subtree.appendingPathComponent(leaf)) == content)
+            require(fm.fileExists(atPath: subtree.appendingPathComponent("设计 稿/空目录").path))
+            require(!fm.fileExists(atPath: subtree.appendingPathComponent(special.lastPathComponent).path))
+            try verify(url)
             print("PASS: \(type.rawValue) multiple inputs, Unicode, literal wildcard, empty directory")
         }
+        print("PASS: preview, recursive and literal selective extraction, integrity tests across all six archive types")
+        let plain = base.appendingPathComponent("打包 测试.zip")
+        for paths in [[], ["missing"], ["../outside"], ["/绝对路径"], ["设计 稿/*"], [leaf, "missing"]] {
+            var stale = extract(plain)
+            stale.selectedPaths = paths
+            try expectFailure(stale)
+        }
+        var to7z = pack(.seven, "目标口令", inputs: [plain], name: "转换")
+        to7z.converting = true
+        let protected = try perform(to7z)[0]
+        try listFails(protected, password: true)
+        let secured = try engine().list(protected, password: "目标口令")
+        require(secured.contains { $0.path == leaf && $0.encrypted })
+        var toTgz = pack(.gzip, inputs: [protected], name: "转换")
+        toTgz.converting = true
+        try expectFailure(toTgz, password: true)
+        toTgz.sourcePassword = "错误口令"
+        try expectFailure(toTgz, password: true)
+        toTgz.sourcePassword = "目标口令"
+        let tgz = try perform(toTgz)[0]
+        let initialTree = try engine().list(plain, password: nil)
+        try require(Set(engine().list(tgz, password: nil)) == Set(initialTree))
+        let restored = try perform(extract(tgz))[0]
+        try require(Data(contentsOf: restored.appendingPathComponent(leaf)) == content)
+        var rekey = pack(.zip, "target-demo", inputs: [protected], name: "独立口令")
+        rekey.converting = true
+        rekey.sourcePassword = "目标口令"
+        let zip = try perform(rekey)[0]
+        try require(engine().list(zip, password: nil).contains { $0.path == leaf && $0.encrypted })
+        try expectFailure(extract(zip, "目标口令"), password: true)
+        try verify(zip, password: "target-demo")
+        let corruptible = try perform(pack(.zip, level: .store, inputs: [document], name: "校验"))[0]
+        var damaged = try Data(contentsOf: corruptible)
+        guard let bytes = damaged.range(of: content) else { fatalError("Stored ZIP payload not found") }
+        damaged[bytes.lowerBound] ^= 1
+        try damaged.write(to: corruptible)
+        try require(engine().list(corruptible, password: nil).count == 1)
+        var badCRC = extract(corruptible)
+        badCRC.testing = true
+        try expectFailure(badCRC)
+        print("PASS: stale selections, hidden names, format conversion, independent source and target passwords, CRC failure")
+
+        let conversion = engine()
+        let beforeCancel = Set(try fm.contentsOfDirectory(atPath: base.path))
+        do {
+            _ = try conversion.run(toTgz) { if $0 >= 0.45 { conversion.cancel() } }
+            fatalError("Cancelled conversion completed")
+        } catch ArchiveFailure.cancelled {}
+        try require(Set(fm.contentsOfDirectory(atPath: base.path)) == beforeCancel)
+        try verify(protected, password: "目标口令")
+        let flatFolder = base.appendingPathComponent("多文件清单")
+        try fm.createDirectory(at: flatFolder, withIntermediateDirectories: false)
+        let many = try (0..<550).map { i in
+            let path = flatFolder.appendingPathComponent(String(repeating: "x", count: 190) + " 中文 \(i).txt")
+            try content.write(to: path)
+            return path
+        }
+        let all = try perform(pack(.zip, inputs: many, name: "多文件"))[0]
+        var convertMany = pack(.seven, inputs: [all], name: "多文件转换")
+        convertMany.converting = true
+        let converted = try perform(convertMany)[0]
+        try require(Set(engine().list(converted, password: nil).map(\.path)) == Set(many.map(\.lastPathComponent)))
+        print("PASS: cancelled conversion preserves source and removes staged output, long input lists retain all paths")
         // 真实沙盒会预先标记输出，并禁止覆盖已有标记。命令行测试给独立样例补上输入标记。
         let marked = try perform(pack(.zip, name: "隔离标记"))[0]
         let attribute = "com.apple.quarantine"
-        if getxattr(marked.path, attribute, nil, 0, 0, XATTR_NOFOLLOW) < 0 {
+        func markDownload(_ file: URL) {
+            guard getxattr(file.path, attribute, nil, 0, 0, XATTR_NOFOLLOW) < 0 else { return }
             let mark = Data("0082;66f10000;MacRightTests;".utf8)
             let status = mark.withUnsafeBytes {
-                setxattr(marked.path, attribute, $0.baseAddress, $0.count, 0, XATTR_CREATE | XATTR_NOFOLLOW)
+                setxattr(file.path, attribute, $0.baseAddress, $0.count, 0, XATTR_CREATE | XATTR_NOFOLLOW)
             }
             require(status == 0)
         }
+        markDownload(marked)
         let files = try perform(extract(marked))[0]
         for url in [files, files.appendingPathComponent("设计 稿/中文.txt")] {
             require(getxattr(url.path, attribute, nil, 0, 0, XATTR_NOFOLLOW) > 0)
@@ -86,11 +184,94 @@ struct ArchiveEngineTests {
         try systemTar(["-czf", system.path, "-C", folder.path, "."])
         let systemResult = try perform(extract(system))[0]
         try require(Data(contentsOf: systemResult.appendingPathComponent(document.lastPathComponent)) == content)
+        var single = extract(system)
+        single.selectedPaths = [document.lastPathComponent]
+        let systemFile = try perform(single)[0]
+        try require(Data(contentsOf: systemFile.appendingPathComponent(document.lastPathComponent)) == content)
         let elsewhere = base.appendingPathComponent("BSD")
         try fm.createDirectory(at: elsewhere, withIntermediateDirectories: false)
         try systemTar(["-xzf", base.appendingPathComponent("打包 测试.tar.gz").path, "-C", elsewhere.path])
         try require(Data(contentsOf: elsewhere.appendingPathComponent("设计 稿/中文.txt")) == content)
         print("PASS: bidirectional /usr/bin/tar -czf interoperability")
+        for (ext, kind) in [("tgz", "gz"), ("tbz", "bz2"), ("tbz2", "bz2"), ("txz", "xz")] {
+            let alias = base.appendingPathComponent("简写." + ext)
+            try fm.copyItem(at: base.appendingPathComponent("打包 测试.tar." + kind), to: alias)
+            try require(Set(engine().list(alias, password: nil)) == Set(initialTree))
+        }
+        func checkStreams() throws {
+            func compress(_ source: URL, to url: URL, kind: String) throws {
+                let task = Process()
+                task.executableURL = tool
+                task.arguments = ["a", "-bso0", "-bsp0", "-sae", "-t" + kind, "--", url.path, source.path]
+                try task.run()
+                task.waitUntilExit()
+                require(task.terminationStatus == 0)
+            }
+            let name = "单文件 *.txt"
+            let original = base.appendingPathComponent(name)
+            let prior = Data([42])
+            try prior.write(to: original)
+            let expected = ArchiveMember(path: name, isDirectory: false, size: Int64(content.count))
+            for (ext, kind) in [("gz", "gzip"), ("GZIP", "gzip"), ("bz2", "bzip2"), ("bz", "bzip2"), ("xz", "xz")] {
+                let file = original.appendingPathExtension(ext)
+                try compress(document, to: file, kind: kind)
+                if ext == "gz" {
+                    var bytes = try Data(contentsOf: file)
+                    require(bytes[3] == 8)
+                    let end = bytes[10...].firstIndex(of: 0)!
+                    bytes.replaceSubrange(10..<end, with: "../../outside".utf8)
+                    try bytes.write(to: file)
+                }
+                markDownload(file)
+                try require(engine().list(file, password: nil) == [expected])
+                try verify(file)
+                var selected = extract(file)
+                selected.selectedPaths = ["../outside"]
+                try expectFailure(selected)
+                selected.selectedPaths = [name]
+                let output = try perform(selected)[0].appendingPathComponent(name)
+                try require(Data(contentsOf: output) == content)
+                require(getxattr(output.path, attribute, nil, 0, 0, XATTR_NOFOLLOW) > 0)
+                let here = try perform(extract(file, here: true))[0]
+                require(here != original && here.pathExtension == "txt")
+                try require(Data(contentsOf: here) == content && Data(contentsOf: original) == prior)
+                var convert = pack(.zip, inputs: [file], name: "转存")
+                convert.converting = true
+                let zip = try perform(convert)[0]
+                try require(engine().list(zip, password: nil) == [expected])
+                let damaged = base.appendingPathComponent("截断." + ext)
+                try Data(contentsOf: file).dropLast(5).write(to: damaged)
+                try listFails(damaged)
+                try expectFailure(extract(damaged))
+                var testing = extract(damaged)
+                testing.testing = true
+                try expectFailure(testing)
+                convert = pack(.zip, inputs: [damaged])
+                convert.converting = true
+                try expectFailure(convert)
+            }
+            let empty = base.appendingPathComponent("空文件")
+            try Data().write(to: empty)
+            let compressed = empty.appendingPathExtension("gz")
+            try compress(empty, to: compressed, kind: "gzip")
+            let expanded = try perform(extract(compressed, here: true))[0]
+            try require(Data(contentsOf: expanded).isEmpty)
+            for name in ["错误结构.tar.gz", "错误结构.tgz", "...gz", "伪装.xz"] {
+                let invalid = base.appendingPathComponent(name)
+                try fm.copyItem(at: original.appendingPathExtension("gz"), to: invalid)
+                try listFails(invalid)
+                try expectFailure(extract(invalid))
+            }
+            let task = engine()
+            let before = Set(try fm.contentsOfDirectory(atPath: base.path))
+            do {
+                _ = try task.run(extract(compressed), onTotalBytes: { _ in task.cancel() }) { _ in }
+                fatalError("Cancelled stream extraction completed")
+            } catch ArchiveFailure.cancelled {}
+            try require(Set(fm.contentsOfDirectory(atPath: base.path)) == before)
+        }
+        try checkStreams()
+        print("PASS: compressed TAR aliases, GZ/GZIP/BZ2/BZ/XZ, untrusted header names, selection, conversion, quarantine, collisions and failures")
         for (type, password, hide) in [(ArchiveFormat.zip, "a test!$", false), (.seven, "演示口令", true),
                                        (.seven, "no-header", false)] {
             let url = try perform(pack(type, password, level: .store, hide: hide))[0]
@@ -117,6 +298,7 @@ struct ArchiveEngineTests {
         try expectFailure(pack(.zip))
         let linked = base.appendingPathComponent("links.tar")
         try systemTar(["-cf", linked.path, "-C", base.path, folder.lastPathComponent])
+        try listFails(linked)
         try expectFailure(extract(linked))
         try fm.removeItem(at: link)
         try fm.linkItem(at: document, to: link)
@@ -126,6 +308,7 @@ struct ArchiveEngineTests {
         for prefix in ["../", "/"] {
             try systemTar(["-P", "-cf", linked.path, "-s", ",^中文.txt$,\(prefix)outside,", "-C", folder.path, document.lastPathComponent])
             try expectFailure(extract(linked))
+            try listFails(linked)
         }
         print("PASS: traversal and absolute paths, hard links and symbolic links rejected")
         let task = engine()
@@ -162,6 +345,13 @@ struct ArchiveEngineTests {
             try expectFailure(extract(parts[0], "wrong"), password: true)
             let result = try perform(extract(parts[0], key))[0]
             try require(Data(contentsOf: result.appendingPathComponent(partSource.lastPathComponent)) == partData)
+            let listed = try engine().list(parts[0], password: key)
+            require(listed.count == 1 && listed[0].path == partSource.lastPathComponent && listed[0].encrypted)
+            var partial = extract(parts[0], key)
+            partial.selectedPaths = [partSource.lastPathComponent]
+            let partialOutput = try perform(partial)[0]
+            try require(Data(contentsOf: partialOutput.appendingPathComponent(partSource.lastPathComponent)) == partData)
+            try verify(parts[0], password: key)
             try expectFailure(extract(parts[1], key))
             let hidden = base.appendingPathComponent("移出的卷")
             for index in [1, 2] {
@@ -287,6 +477,15 @@ struct ArchiveEngineTests {
                 }
                 let dest = try perform(extract(url, encrypted ? "12345678" : nil))[0]
                 try require(Data(contentsOf: dest.appendingPathComponent(encrypted ? "foo.txt" : "test.txt")).count == (encrypted ? 16 : 20))
+                let code = encrypted ? "12345678" : nil
+                let list = try engine().list(url, password: code)
+                let chosen = encrypted ? "foo.txt" : "test.txt"
+                require(list.contains { $0.path == chosen })
+                var selection = extract(url, code)
+                selection.selectedPaths = [chosen]
+                let result = try perform(selection)[0]
+                try require(fm.contentsOfDirectory(atPath: result.path) == [chosen])
+                try verify(url, password: code)
                 print("PASS: \(name)")
             }
         }

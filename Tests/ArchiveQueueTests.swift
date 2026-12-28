@@ -12,7 +12,253 @@ struct ArchiveQueueTests {
         }
     }
 
+    static func testCatalog() {
+        var catalog = ArchiveCatalog([
+            ArchiveMember(path: "资料/子目录/报告.txt", isDirectory: false, size: 8),
+            ArchiveMember(path: "资料/空", isDirectory: true, size: 0),
+            ArchiveMember(path: "资料", isDirectory: true, size: 0),
+            ArchiveMember(path: "资料.txt", isDirectory: false, size: 1),
+            ArchiveMember(path: "资料/子目录", isDirectory: true, size: 0),
+            ArchiveMember(path: "资料/子目录/附件.dat", isDirectory: false, size: 2)
+        ])
+        func index(_ path: String) -> Int { catalog.items.firstIndex { $0.path == path }! }
+        func visible() -> Set<String> { Set(catalog.visible.map { catalog.items[$0].path }) }
+        precondition(catalog.currentIsRoot && visible() == ["资料", "资料.txt"])
+        precondition(catalog.count == 4 && catalog.all && catalog.selection == nil)
+        catalog.query = "资料"
+        catalog.enter(index("资料"))
+        precondition(!catalog.currentIsRoot && catalog.query.isEmpty && visible() == ["资料/空", "资料/子目录"])
+        catalog.toggleAll()
+        precondition(!catalog.hasSelection && catalog.selection == [])
+        catalog.query = "  报告  "
+        precondition(visible() == ["资料/子目录/报告.txt"])
+        catalog.toggle(catalog.visible[0])
+        precondition(catalog.selection == ["资料/子目录/报告.txt"])
+        let parent = index("资料"), child = index("资料/子目录")
+        precondition(catalog.mark(parent) == .partial && catalog.mark(child) == .partial)
+        catalog.enter(child)
+        precondition(catalog.query.isEmpty && visible() == ["资料/子目录/报告.txt", "资料/子目录/附件.dat"])
+        precondition(catalog.selection == ["资料/子目录/报告.txt"])
+        catalog.toggle(child)
+        precondition(catalog.selected == 2 && catalog.selection == ["资料/子目录"])
+        catalog.toggle(index("资料/空"))
+        precondition(catalog.selected == 3 && catalog.selection == ["资料"])
+        precondition(catalog.mark(parent) == .all && catalog.mark(index("资料.txt")) == .none)
+        catalog.toggle(parent)
+        precondition(!catalog.hasSelection)
+        catalog.toggleAll()
+        precondition(catalog.all && catalog.selection == nil)
+        print("PASS: catalog hierarchy, search, recursive selection, empty folders and partial marks")
+    }
+
+    static func testArchiveModes(tool: URL, files: [URL], dest: URL) async throws {
+        let fm = FileManager.default
+        var revealed: [[URL]] = []
+        let queue = ArchiveQueue(executable: tool) { revealed.append($0) }
+        let model = ArchiveModel(queue: queue)
+        let sourcePassword = "旧包密码"
+        let targetPassword = "new-output-150"
+        let package = ArchiveJob(inputs: files, destination: dest, format: .seven, level: .fast,
+                                 name: "预览", password: sourcePassword, hideNames: true, extracting: false, here: false)
+        let source = try ArchiveEngine(executable: tool).run(package) { _ in }[0]
+        let browser = ArchiveBrowser(executable: tool)
+        var loaded = 0
+        browser.open(source) { loaded += 1 }
+        try await waitFor("隐藏文件名的预览") { !browser.busy }
+        precondition(browser.locked == .list && browser.catalog == nil && loaded == 0)
+        browser.password = sourcePassword
+        browser.run(.list) { loaded += 1 }
+        try await waitFor("解锁目录") { !browser.busy }
+        precondition(loaded == 1 && browser.catalog?.count == files.count)
+
+        model.setMode(.preview)
+        model.setInputs([source])
+        model.setDestination(dest)
+        model.browser.catalog = browser.catalog
+        model.browser.password = browser.password
+        browser.clear()
+        precondition(browser.password.isEmpty && browser.catalog == nil)
+        model.browser.catalog?.toggleAll()
+        model.start()
+        precondition(!model.error.isEmpty && queue.tasks.isEmpty)
+        let selected = files[1].lastPathComponent
+        let index = model.browser.catalog!.items.firstIndex { $0.path == selected }!
+        model.browser.catalog?.toggle(index)
+        let extraction = try model.makeJobs(in: dest)
+        precondition(extraction.count == 1 && extraction[0].selectedPaths == [selected])
+        precondition(extraction[0].extracting && extraction[0].password == sourcePassword)
+        model.start()
+        precondition(model.browser.catalog == nil && model.browser.password.isEmpty)
+        try await waitFor("选择性提取") { queue.activeCount == 0 }
+        precondition(queue.tasks.count == 1 && queue.tasks[0].phase == .finished)
+        let contents = try fm.contentsOfDirectory(atPath: queue.tasks[0].results[0].path)
+        precondition(contents == [selected])
+        queue.clearCompleted()
+        print("PASS: locked preview, ready callback, empty selection rejected and only checked file extracted")
+
+        model.setMode(.convert)
+        model.setInputs([source])
+        model.setDestination(dest)
+        precondition(model.format == .zip && model.name == "预览")
+        model.sourcePassword = "错误的旧密码"
+        model.encrypted = true
+        model.password = targetPassword
+        model.confirmation = targetPassword
+        let conversion = try model.makeJobs(in: dest)
+        precondition(conversion.count == 1 && conversion[0].converting && !conversion[0].extracting)
+        precondition(conversion[0].sourcePassword == model.sourcePassword && conversion[0].password == targetPassword)
+        model.start()
+        precondition(model.sourcePassword.isEmpty && model.password.isEmpty && model.confirmation.isEmpty)
+        try await waitFor("源密码输入错误") { queue.tasks.first?.phase == .password }
+        let task = queue.tasks[0]
+        precondition(task.converting && task.encrypted && task.sourceUnlock && !task.error.isEmpty)
+        queue.unlock(task.id, password: sourcePassword, reuse: false)
+        try await waitFor("使用原密码解包、新密码重打包") { queue.activeCount == 0 }
+        precondition(queue.tasks[0].phase == .finished && queue.tasks[0].results.count == 1)
+        let converted = queue.tasks[0].results[0]
+        precondition(converted.pathExtension == "zip" && fm.fileExists(atPath: source.path))
+        let entries = try ArchiveEngine(executable: tool).list(converted, password: nil)
+        precondition(Set(entries.map(\.path)) == Set(files.map(\.lastPathComponent)) && entries.allSatisfy(\.encrypted))
+        queue.clearCompleted()
+
+        let before = try fm.contentsOfDirectory(atPath: dest.path).sorted()
+        let reveals = revealed.count
+        model.setMode(.preview)
+        model.setInputs([converted])
+        model.browser.password = sourcePassword
+        model.testArchive()
+        try await waitFor("旧密码不能打开转换结果") { queue.tasks.first?.phase == .password }
+        let test = queue.tasks[0]
+        precondition(test.testing && !test.sourceUnlock && !test.error.isEmpty)
+        queue.unlock(test.id, password: targetPassword, reuse: false)
+        try await waitFor("完整性测试") { queue.activeCount == 0 }
+        precondition(queue.tasks[0].phase == .finished && queue.tasks[0].results.isEmpty)
+        queue.reveal(test.id)
+        let after = try fm.contentsOfDirectory(atPath: dest.path).sorted()
+        precondition(before == after && revealed.count == reveals)
+        print("PASS: conversion password retry keeps target password, integrity test creates no output or reveal")
+
+        model.setMode(.makeImage)
+        model.setInputs(files)
+        model.encrypted = true
+        model.password = sourcePassword
+        model.confirmation = sourcePassword
+        let image = try model.makeJobs(in: dest)
+        precondition(image.count == 1 && image[0].image?.format == "DMG" && image[0].password == sourcePassword)
+        model.imageFormat = "ISO"
+        do {
+            _ = try model.makeJobs(in: dest)
+            preconditionFailure("ISO 不支持加密")
+        } catch is SettingsError {}
+        model.setMode(.browseImage)
+        model.setInputs([dest.appendingPathComponent("映像.dmg")])
+        model.here = true
+        model.browser.catalog = ArchiveCatalog(entries, mountedRoot: dest)
+        let mounted = try model.makeJobs(in: dest)
+        precondition(mounted[0].mountedRoot == dest && mounted[0].extracting && !mounted[0].here)
+        precondition(mounted[0].password == nil && mounted[0].image == nil)
+        print("PASS: image job configuration, ISO encryption rejected, mounted extraction limited to a folder")
+    }
+
+    static func testOpenFiles(tool: URL, file: URL, dest: URL) async throws {
+        let fm = FileManager.default
+        let queue = ArchiveQueue(executable: tool) { _ in }
+        let model = ArchiveModel(queue: queue, browser: ArchiveBrowser(executable: tool))
+        let first = dest.appendingPathComponent("原目录", isDirectory: true)
+        let second = dest.appendingPathComponent("另一处", isDirectory: true)
+        for url in [first, second] { try fm.createDirectory(at: url, withIntermediateDirectories: false) }
+        let job = ArchiveJob(inputs: [file], destination: first, format: .gzip, level: .fast,
+                             name: "压缩.文档", hideNames: false, extracting: false, here: false)
+        let archive = try ArchiveEngine(executable: tool).run(job) { _ in }[0]
+        let other = second.appendingPathComponent("副本.TAR.GZ")
+        try fm.copyItem(at: archive, to: other)
+        var prefs = ArchivePreferences()
+        prefs.here = true
+        model.configure(prefs)
+        model.password = "旧表单"
+        model.setDestination(dest)
+        model.openFiles([archive, archive], mode: .ask)
+        precondition(model.mode == .unpack && model.inputs == [archive] && model.here)
+        precondition(model.name == "压缩.文档" && model.password.isEmpty && model.destination == nil)
+        precondition(queue.tasks.isEmpty)
+        model.openFiles([archive], mode: .preview)
+        try await waitFor("双击预览") { !model.browser.busy }
+        precondition(model.mode == .preview && model.browser.catalog?.items.map(\.path) == [file.lastPathComponent])
+        model.openFiles([archive, other], mode: .preview)
+        precondition(model.mode == .unpack && model.notice != nil && queue.tasks.isEmpty)
+        let multiple = try model.makeJobs(in: dest)
+        precondition(multiple.map(\.name) == ["压缩.文档", "副本"])
+        model.openFiles([archive, other], mode: .folder)
+        try await waitFor("跨目录批量解压") { queue.activeCount == 0 }
+        precondition(queue.tasks.count == 2 && queue.tasks.allSatisfy { $0.phase == .finished })
+        let outputs = Set(queue.tasks.flatMap(\.results).map(\.path))
+        precondition(outputs == [first.appendingPathComponent("压缩.文档").path, second.appendingPathComponent("副本").path])
+        queue.clearCompleted()
+        prefs.here = false
+        prefs.location = "choose"
+        model.configure(prefs)
+        model.openFiles([other], mode: .here)
+        try await waitFor("忽略自选位置，解压到原处") { queue.activeCount == 0 }
+        let direct = second.appendingPathComponent(file.lastPathComponent)
+        precondition(queue.tasks.first?.results.first?.path == direct.path)
+        let contents = try Data(contentsOf: direct)
+        precondition(contents == Data(file.lastPathComponent.utf8))
+        queue.clearCompleted()
+        print("PASS: document open modes, compound suffix, duplicate filtering and multi-directory extraction")
+
+        let folder = first.appendingPathComponent("实际目录.zip", isDirectory: false)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        let link = first.appendingPathComponent("软链接.zip")
+        try fm.createSymbolicLink(at: link, withDestinationURL: archive)
+        let unsafeURLs = [file, folder, link, URL(string: "https://example.invalid/remote.zip")!,
+                          URL(string: "file://example.invalid/remote.zip")!,
+                          URL(string: "macright-archive://request/file.zip")!,
+                          URL(string: archive.absoluteString + "?output=/tmp")!]
+        for url in unsafeURLs {
+            model.openFiles([archive, url], mode: .here)
+            precondition(model.notice != nil && queue.tasks.isEmpty)
+        }
+        let form = ArchiveModel(queue: queue, browser: ArchiveBrowser(executable: nil))
+        for suffix in ["gz", "gzip", "bz2", "bz", "xz"] {
+            let stream = first.appendingPathComponent("单文件.\(suffix)")
+            try Data().write(to: stream)
+            form.openFiles([stream], mode: .ask)
+            precondition(form.mode == .unpack && form.name == "单文件")
+            let jobs = try form.makeJobs(in: dest)
+            precondition(jobs.first?.inputs == [stream])
+        }
+        for suffix in ["dmg", "iso"] {
+            let image = first.appendingPathComponent("映像.\(suffix)")
+            try Data().write(to: image)
+            form.openFiles([image], mode: .here)
+            precondition(form.mode == .browseImage && form.inputs == [image] && queue.tasks.isEmpty)
+            form.openFiles([image, archive], mode: .folder)
+            precondition(form.notice != nil && queue.tasks.isEmpty)
+        }
+        print("PASS: reject non-files, links, URL parameters and mixed images, support single streams and image routing")
+
+        // 使用独立的内存存储，避免读写主程序已记住的目录。
+        let grants = ArchiveFolderGrants(defaults: nil)
+        do {
+            try grants.remember(first, for: second)
+            preconditionFailure("禁止为不同目录保留授权")
+        } catch is SettingsError {}
+        precondition(grants.count == 0)
+        try grants.remember(first, for: first)
+        try grants.remember(first, for: first)
+        precondition(grants.count == 1 && grants.resolve(first)?.url.standardizedFileURL.path == first.standardizedFileURL.path)
+        precondition(grants.resolve(folder) == nil && grants.resolve(dest) == nil)
+        try fm.moveItem(at: first, to: dest.appendingPathComponent("已更名"))
+        try fm.createDirectory(at: first, withIntermediateDirectories: false)
+        precondition(grants.resolve(first) == nil && grants.count == 0)
+        try grants.remember(second, for: second)
+        grants.clear()
+        precondition(grants.count == 0 && grants.resolve(second) == nil)
+        print("PASS: exact-directory bookmark grants, stale directory replacement and explicit clearing")
+    }
+
     static func main() async throws {
+        testCatalog()
         let tool = URL(fileURLWithPath: CommandLine.arguments[1])
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("队列 \(UUID())", isDirectory: true)
@@ -106,6 +352,9 @@ struct ArchiveQueueTests {
         precondition(queue.tasks.allSatisfy { $0.phase == .finished })
         queue.clearCompleted()
         print("PASS: batch password reuse, per-archive retry and unrelated tasks run while waiting for passwords")
+
+        try await testArchiveModes(tool: tool, files: originals, dest: dest)
+        try await testOpenFiles(tool: tool, file: originals[0], dest: dest)
 
         model.setInputs([originals[0]])
         model.setFormat(.seven)

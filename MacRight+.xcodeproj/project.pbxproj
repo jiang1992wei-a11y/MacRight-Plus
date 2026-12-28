@@ -7,6 +7,15 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		150000000000000000000011 /* ArchiveBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000001 /* ArchiveBrowser.swift */; };
+		150000000000000000000012 /* ArchiveCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000002 /* ArchiveCatalog.swift */; };
+		150000000000000000000018 /* ArchiveAssociations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000008 /* ArchiveAssociations.swift */; };
+		150000000000000000000013 /* ImageInterface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000003 /* ImageInterface.swift */; };
+		150000000000000000000014 /* DiskImageClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000004 /* DiskImageClient.swift */; };
+		150000000000000000000015 /* DiskImageEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000005 /* DiskImageEngine.swift */; };
+		150000000000000000000016 /* MountedContents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000006 /* MountedContents.swift */; };
+		150000000000000000000017 /* ArchiveBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000007 /* ArchiveBrowserView.swift */; };
+		150000000000000000000019 /* ArchiveOpeningView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 150000000000000000000009 /* ArchiveOpeningView.swift */; };
 		140000000000000000000011 /* ArchiveQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 140000000000000000000001 /* ArchiveQueue.swift */; };
 		140000000000000000000012 /* ArchiveTasksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 140000000000000000000002 /* ArchiveTasksView.swift */; };
 		130000000000000000000011 /* ArchiveRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130000000000000000000001 /* ArchiveRequest.swift */; };
@@ -63,6 +72,15 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		150000000000000000000001 /* ArchiveBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveBrowser.swift; sourceTree = "<group>"; };
+		150000000000000000000002 /* ArchiveCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveCatalog.swift; sourceTree = "<group>"; };
+		150000000000000000000008 /* ArchiveAssociations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveAssociations.swift; sourceTree = "<group>"; };
+		150000000000000000000003 /* ImageInterface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageInterface.swift; sourceTree = "<group>"; };
+		150000000000000000000004 /* DiskImageClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskImageClient.swift; sourceTree = "<group>"; };
+		150000000000000000000005 /* DiskImageEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskImageEngine.swift; sourceTree = "<group>"; };
+		150000000000000000000006 /* MountedContents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountedContents.swift; sourceTree = "<group>"; };
+		150000000000000000000007 /* ArchiveBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveBrowserView.swift; sourceTree = "<group>"; };
+		150000000000000000000009 /* ArchiveOpeningView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveOpeningView.swift; sourceTree = "<group>"; };
 		140000000000000000000001 /* ArchiveQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveQueue.swift; sourceTree = "<group>"; };
 		140000000000000000000002 /* ArchiveTasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveTasksView.swift; sourceTree = "<group>"; };
 		130000000000000000000001 /* ArchiveRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveRequest.swift; sourceTree = "<group>"; };
@@ -139,6 +157,13 @@
 				130000000000000000000003 /* ArchiveEngine.swift */,
 				130000000000000000000004 /* ArchiveModel.swift */,
 				140000000000000000000001 /* ArchiveQueue.swift */,
+				150000000000000000000001 /* ArchiveBrowser.swift */,
+				150000000000000000000002 /* ArchiveCatalog.swift */,
+				150000000000000000000008 /* ArchiveAssociations.swift */,
+				150000000000000000000003 /* ImageInterface.swift */,
+				150000000000000000000004 /* DiskImageClient.swift */,
+				150000000000000000000005 /* DiskImageEngine.swift */,
+				150000000000000000000006 /* MountedContents.swift */,
 				FCFFCB1E0901CD532913F4E8 /* Views */,
 			);
 			path = MacRight;
@@ -184,6 +209,8 @@
 				C96F54CAFBF9218035FECCCA /* SettingsView.swift */,
 				130000000000000000000005 /* ArchiveView.swift */,
 				140000000000000000000002 /* ArchiveTasksView.swift */,
+				150000000000000000000007 /* ArchiveBrowserView.swift */,
+				150000000000000000000009 /* ArchiveOpeningView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -217,6 +244,7 @@
 				B7DDEAEBE978806F4358E268 /* Resources */,
 				0CCFA39A1733E59E25DBDF81 /* Embed Foundation Extensions */,
 				130000000000000000000020 /* Embed 7-Zip */,
+				150000000000000000000020 /* Embed Disk Images XPC */,
 			);
 			buildRules = (
 			);
@@ -293,6 +321,18 @@
 			shellPath = /bin/bash;
 			shellScript = "/bin/bash \"$SRCROOT/Scripts/embed-7zip.sh\" \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH\"\n";
 		};
+		150000000000000000000020 /* Embed Disk Images XPC */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Embed Disk Images XPC";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/Scripts/embed-images.sh\" \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -314,6 +354,15 @@
 				130000000000000000000015 /* ArchiveModel.swift in Sources */,
 				140000000000000000000011 /* ArchiveQueue.swift in Sources */,
 				140000000000000000000012 /* ArchiveTasksView.swift in Sources */,
+				150000000000000000000011 /* ArchiveBrowser.swift in Sources */,
+				150000000000000000000012 /* ArchiveCatalog.swift in Sources */,
+				150000000000000000000018 /* ArchiveAssociations.swift in Sources */,
+				150000000000000000000013 /* ImageInterface.swift in Sources */,
+				150000000000000000000014 /* DiskImageClient.swift in Sources */,
+				150000000000000000000015 /* DiskImageEngine.swift in Sources */,
+				150000000000000000000016 /* MountedContents.swift in Sources */,
+				150000000000000000000017 /* ArchiveBrowserView.swift in Sources */,
+				150000000000000000000019 /* ArchiveOpeningView.swift in Sources */,
 				130000000000000000000016 /* ArchiveView.swift in Sources */,
 				370FC535A8D3844247E2F30E /* SettingsView.swift in Sources */,
 			);

@@ -23,6 +23,7 @@ struct MenuContext {
     private(set) var siblingDirectory: URL?
     private(set) var isPreview = true
     private(set) var onlyArchives = false
+    private(set) var singleImage = false
 
     init(scene: MenuScene, filenames: [String] = []) {
         self.scene = scene
@@ -30,6 +31,9 @@ struct MenuContext {
         // 真实菜单与预览共用一次后缀判断，菜单阶段不打开压缩包或启动引擎。
         if (scene == .file || scene == .files) && !filenames.isEmpty {
             onlyArchives = filenames.allSatisfy { ArchiveRequest.suffix(of: $0) != nil }
+            if scene == .file, filenames.count == 1, !onlyArchives {
+                singleImage = ArchiveRequest.imageSuffix(of: filenames[0]) != nil
+            }
         }
     }
 
@@ -68,24 +72,29 @@ extension MenuEntry {
         if let action = archiveAction {
             switch action {
             case .extract, .here, .unpack: return [.file, .files]
+            case .preview, .convert, .test, .mount, .eject, .browseImage, .verifyImage, .extractImage: return [.file]
             case .separate: return [.files, .folders, .mixed]
-            case .zip, .pack, .encrypt: return [.file, .folder, .files, .folders, .mixed]
+            case .zip, .pack, .encrypt, .makeImage: return [.file, .folder, .files, .folders, .mixed]
             }
         }
         if id == "newFolder" || id == "archives" { return [.file, .folder, .files, .folders, .mixed] }
+        if id == "archiveTools" || id == "diskImages" { return [.file] }
         if id == "copy" || kind == .group || kind == .application || id == "vscode" || id == "idea" {
             return MenuScene.allCases
         }
         return [.background, .file, .folder]
     }
 
-    var scenes: Set<MenuScene> {
-        if let visibleIn { return Set(visibleIn).intersection(supportedScenes) }
+    // 菜单每次点击都会重建，直接在小型场景列表中匹配，避免为每项反复创建集合。
+    private var effectiveScenes: [MenuScene] {
+        if let visibleIn { return supportedScenes.filter(visibleIn.contains) }
         if id == "copy" || id == "newFolder" || kind == .group || archiveAction != nil {
-            return Set(supportedScenes)
+            return supportedScenes
         }
         return [.background, .file, .folder]
     }
+
+    var scenes: Set<MenuScene> { Set(effectiveScenes) }
 
     static func suffixes(_ text: String) -> [String] {
         let terms = text.lowercased().split { $0.isWhitespace || ",，;；".contains($0) }
@@ -93,13 +102,19 @@ extension MenuEntry {
     }
 
     func matches(_ context: MenuContext) -> Bool {
-        guard enabled, scenes.contains(context.scene) else { return false }
+        guard enabled, effectiveScenes.contains(context.scene) else { return false }
         if id == "newFolder" && !context.isPreview && context.siblingDirectory == nil { return false }
         if let action = archiveAction {
             guard context.isPreview || context.siblingDirectory != nil else { return false }
             switch action {
             case .extract, .here, .unpack:
                 guard context.onlyArchives else { return false }
+            case .preview, .convert, .test:
+                guard context.onlyArchives && context.filenames.count == 1 else { return false }
+            case .mount, .eject, .browseImage, .verifyImage, .extractImage:
+                guard context.singleImage else { return false }
+            case .makeImage:
+                guard !context.onlyArchives && !context.singleImage else { return false }
             case .zip, .encrypt, .separate:
                 guard !context.onlyArchives else { return false }
             case .pack: break
@@ -191,8 +206,9 @@ extension Configuration {
             return displayEntry(entry, in: context)
         }
         var blocks: [MenuBlock] = []
-        for root in grouped[""] ?? [] where root.matches(context) {
+        for root in grouped[""] ?? [] {
             if root.kind == .group {
+                guard root.matches(context) else { continue }
                 let children = (grouped[root.id] ?? []).compactMap(visible)
                 guard !children.isEmpty else { continue }
                 blocks.append(MenuBlock(group: root, items: children, nested: root.submenu && !context.scene.multiple))

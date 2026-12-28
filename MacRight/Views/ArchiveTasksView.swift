@@ -84,13 +84,17 @@ private struct ArchiveTaskRow: View {
     private var phaseLabel: String {
         switch task.phase {
         case .waiting: return "等待中"
-        case .running: return task.extracting ? "解压中" : "压缩中"
+        case .running:
+            if task.testing { return "测试中" }
+            if task.converting { return "转换中" }
+            if task.imageCreation { return "创建中" }
+            return task.extracting ? "提取中" : "压缩中"
         case .paused: return "已暂停"
         case .cancelling: return "正在取消"
         case .password: return "等待密码"
         case .cancelled: return "已取消"
         case .failed: return "失败"
-        case .finished: return "已完成"
+        case .finished: return task.testing ? "完整性测试通过" : "已完成"
         }
     }
 
@@ -186,7 +190,7 @@ private struct ArchiveTaskRow: View {
     @ViewBuilder private var actions: some View {
         switch task.phase {
         case .running:
-            iconButton("暂停", symbol: "pause.fill") { queue.pause(task.id) }
+            if !task.imageCreation { iconButton("暂停", symbol: "pause.fill") { queue.pause(task.id) } }
         case .paused:
             iconButton("继续", symbol: "play.fill") { queue.resume(task.id) }
         case .password:
@@ -194,8 +198,9 @@ private struct ArchiveTaskRow: View {
         case .failed, .cancelled:
             Button { queue.retry(task.id) } label: { Label("重试", systemImage: "arrow.clockwise") }
         case .finished:
-            Button("在访达中显示") { queue.reveal(task.id) }
-                .buttonStyle(.link).disabled(task.results.isEmpty)
+            if !task.results.isEmpty {
+                Button("在访达中显示") { queue.reveal(task.id) }.buttonStyle(.link)
+            }
         case .waiting, .cancelling: EmptyView()
         }
         if !task.phase.terminal && task.phase != .cancelling {
@@ -224,11 +229,12 @@ private struct ArchivePasswordView: View {
     @FocusState private var focused: Bool
 
     private var current: ArchiveTask? { queue.tasks.first { $0.id == task.id } }
-    private var mismatch: Bool { !task.extracting && !password.utf8.elementsEqual(confirmation.utf8) }
+    private var reading: Bool { task.extracting || task.sourceUnlock || task.testing }
+    private var mismatch: Bool { !reading && !password.utf8.elementsEqual(confirmation.utf8) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            Label(task.extracting ? "解锁压缩包" : "重新设置压缩密码", systemImage: "lock.fill")
+            Label(reading ? "解锁源压缩包" : "重新设置输出密码", systemImage: "lock.fill")
                 .font(.title2.weight(.semibold))
             Text(task.title).font(.headline).lineLimit(2).truncationMode(.middle)
             HStack {
@@ -243,7 +249,11 @@ private struct ArchivePasswordView: View {
                     Image(systemName: showPassword ? "eye.slash" : "eye").frame(width: 22)
                 }.buttonStyle(.plain).accessibilityLabel(showPassword ? "隐藏密码" : "显示密码")
             }
-            if !task.extracting {
+            if task.sourceUnlock && !task.encrypted {
+                Text("转换后的压缩包不加密。若要加密，请取消本次任务后在转换选项中设置新密码。")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+            if !reading {
                 SecureField("再次输入密码", text: $confirmation).accessibilityLabel("确认密码")
             }
             if task.batchCount > 1 {
@@ -258,7 +268,7 @@ private struct ArchivePasswordView: View {
             HStack {
                 Spacer()
                 Button("稍后输入") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(task.extracting ? "解锁并解压" : "继续压缩") {
+                Button(task.testing ? "解锁并测试" : task.converting ? "继续转换" : reading ? "解锁并解压" : "继续创建") {
                     queue.unlock(task.id, password: password, reuse: reuse)
                     if current?.phase != .password { dismiss() }
                 }
@@ -292,6 +302,7 @@ struct ArchivePreferencesView: View {
 
     var body: some View {
         Form {
+            ArchiveOpeningView()
             Section("压缩") {
                 Picker("默认格式", selection: defaultFormat) {
                     ForEach(ArchiveFormat.allCases, id: \.self) { Text($0.rawValue).tag($0) }

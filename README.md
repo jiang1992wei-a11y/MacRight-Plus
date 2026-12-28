@@ -13,6 +13,8 @@ macOS has long lacked a built-in "New File" option in Finder's context menu — 
 ## Features
 
 - **Archive tools** — Create and extract ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2 and TAR.XZ. RAR is extraction-only. ZIP and 7Z support AES-256.
+- **Archive browser** — Search paths, extract selected items, convert archives and test integrity.
+- **Disk images** — Create, browse, extract, verify, mount and eject DMG and ISO images. DMG supports AES-256.
 - **New Sibling Folder** — When the list fills the window, right-click any file or folder and choose “新建同级文件夹”. This creates one empty folder alongside the selection and leaves the selected items in place. Finder's own New Folder command remains available on the background.
 - **New Text File** — Create an empty `.txt` file in the current directory
 - **New Word Document** — Create a blank `.docx` file
@@ -34,7 +36,23 @@ Select multiple archives to extract them together or into individual folders. Sm
 
 Originals are retained and collisions get a numbered suffix. Archives with unsafe paths, symbolic links, hard links or special files are rejected. Extraction checks for up to 200,000 entries, 256 path components and 256 GiB of declared data, subject to available disk space. Compressed TAR formats need space for an intermediate TAR.
 
-Saving menu or archive preferences upgrades older configurations to schema v5. Export settings before upgrading if you plan to restore them in older versions.
+Right-click a single archive to browse its contents. Selection persists across folders and searches. Select All applies to the entire archive. Integrity tests produce no extracted files. Format conversion repacks all entries into a new archive and needs local staging space. The source password is independent of the output password. Enable password protection to encrypt the new archive.
+
+Saving menu or archive preferences upgrades older configurations to schema v6. Export settings before upgrading if you plan to restore them in older versions.
+
+## Default apps and double-click extraction
+
+In Archive Preferences, enable individual types or choose **全部关联** to associate all ten archive types. macOS may ask for confirmation for each type. DMG and ISO are separate opt-ins. **恢复原有默认应用** restores recorded handlers only for types that still open in MacRight+.
+
+Double-clicking an archive extracts to a matching folder by default. You can also extract in place, preview the contents or review the extraction options each time. Finder context menu commands keep their own behavior. When prompted, you may grant access to the source folder and optionally remember it for later launches. Clear saved folder access in Archive Preferences.
+
+TAR.GZ, TAR.BZ2 and TAR.XZ share system file types with GZ, BZ2 and XZ respectively. MacRight+ handles both TAR archives and single compressed files. Use the context menu or file picker for the first part of a split archive. The app does not claim the generic `.001` extension.
+
+## Disk images
+
+Create a compressed read-only, uncompressed read-only or read/write DMG. Read/write images include about 64 MiB of extra space. ISO images use ISO 9660 and Joliet and are read-only without encryption.
+
+Right-click a single image to browse and extract files. For encrypted DMGs or file systems that cannot be read directly, mount the image and choose the mounted volume in the browser. macOS may request access to the volume. Mounted extraction skips links, special files and system volume metadata. Verification checks structure and readability for ISOs and images without embedded checksums. Eject the volume from the image browser when done.
 
 ## Screenshots
 

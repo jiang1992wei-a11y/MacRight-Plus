@@ -174,13 +174,15 @@ func siblingFolderTests() throws {
 }
 try siblingFolderTests()
 
+let v6EntryIDs = Set(MenuEntry.additionalEntries.map(\.id))
+
 func folderMigrationTests() throws {
     let base = root.appendingPathComponent("v2-menu")
     try manager.createDirectory(at: base, withIntermediateDirectories: true)
     let prefs = Preferences(root: base)
     var legacy = Configuration()
     legacy.schemaVersion = 2
-    legacy.entries.removeAll { $0.id == "newFolder" || $0.id == "archives" || $0.archiveAction != nil }
+    legacy.entries.removeAll { $0.id == "newFolder" || $0.id == "archives" || $0.archiveAction != nil || v6EntryIDs.contains($0.id) }
     legacy.put(MenuEntry(id: "txt", title: "我的文本", parent: "files", enabled: false))
     legacy.put(MenuEntry(kind: .group, title: MenuEntry.newFolder.title))
     legacy.moveMenu(["tools"], into: "", before: "copy")
@@ -188,8 +190,8 @@ func folderMigrationTests() throws {
     try data.write(to: prefs.live)
     let migrated = try prefs.menuConfiguration()
     require(migrated.schemaVersion == Configuration.version && migrated.entry("newFolder")?.title == "新建同级文件夹 2")
-    require(migrated.entries.filter { $0.id != "newFolder" && $0.id != "archives" && $0.archiveAction == nil } == legacy.entries)
-    require(migrated.children("archives").count == 7)
+    require(migrated.entries.filter { $0.id != "newFolder" && $0.id != "archives" && $0.archiveAction == nil && !v6EntryIDs.contains($0.id) } == legacy.entries)
+    require(migrated.children("archives").count == 8)
     try require(prefs.startup().0 == migrated && Data(contentsOf: prefs.live) == data)
     var edited = migrated
     var command = edited.entry("newFolder")!
@@ -214,7 +216,7 @@ func archiveMenuTests() throws {
     let prefs = Preferences(root: base)
     var legacy = Configuration()
     legacy.schemaVersion = 3
-    legacy.entries.removeAll { $0.id == "archives" || $0.archiveAction != nil }
+    legacy.entries.removeAll { $0.id == "archives" || $0.archiveAction != nil || v6EntryIDs.contains($0.id) }
     legacy.put(MenuEntry(kind: .group, title: "压缩与解压"))
     legacy.put(MenuEntry(id: "newFolder", title: "压缩选项…", enabled: false))
     legacy.moveMenu(["tools"], into: "", before: "copy")
@@ -223,39 +225,42 @@ func archiveMenuTests() throws {
     var config = try prefs.menuConfiguration()
     require(config.schemaVersion == Configuration.version && config.entry("archives")?.title == "压缩与解压 2")
     require(config.entry("archive.pack")?.title == "压缩选项… 2")
-    require(config.entries.filter { $0.id != "archives" && $0.archiveAction == nil } == legacy.entries)
+    require(config.entries.filter { $0.id != "archives" && $0.archiveAction == nil && !v6EntryIDs.contains($0.id) } == legacy.entries)
     try require(prefs.startup().0 == config && Data(contentsOf: prefs.live) == data)
     let migrated = config
     func actions(_ context: MenuContext) -> [ArchiveAction] {
         config.menuBlocks(context, installed: { _ in true }).flatMap { $0.items.compactMap(\.archiveAction) }
     }
     let pack: [ArchiveAction] = [.zip, .pack, .encrypt]
-    let unpack: [ArchiveAction] = [.extract, .here, .unpack, .pack]
+    let unpack: [ArchiveAction] = [.extract, .here, .unpack, .pack, .preview, .convert, .test]
     let sample = base.appendingPathComponent("合同.7Z")
     let fake = base.appendingPathComponent("文件夹.zip", isDirectory: true)
     try marker.write(to: sample)
     try manager.createDirectory(at: fake, withIntermediateDirectories: false)
     require(actions(MenuContext(selection: [sample])) == unpack)
-    require(actions(MenuContext(selection: [fake])) == pack)
-    require(actions(MenuContext(selection: [sample, fake])) == pack + [.separate])
+    require(actions(MenuContext(selection: [fake])) == pack + [.makeImage])
+    require(actions(MenuContext(selection: [sample, fake])) == pack + [.separate, .makeImage])
     require(actions(MenuContext(selection: [sample, original])).isEmpty)
     require(actions(MenuContext(selection: [])).isEmpty)
     require(actions(MenuContext(scene: .background)).isEmpty)
     for suffix in ["zip", "7Z", "RAR", "tar", "tar.gz", "TAR.xZ", "tar.bz2", "tgz", "txz", "tbz2", "zip.001", "7Z.001"] {
         require(actions(MenuContext(scene: .file, filenames: ["示例." + suffix])) == unpack)
     }
-    for name in ["目录.zip.bak", "资料.md", "映像.dmg", "image.iso", "A.7z.002", "b.zip.010", "c.001"] {
-        require(actions(MenuContext(scene: .file, filenames: [name])) == pack)
+    for name in ["目录.zip.bak", "资料.md", "A.7z.002", "b.zip.010", "c.001"] {
+        require(actions(MenuContext(scene: .file, filenames: [name])) == pack + [.makeImage])
+    }
+    for name in ["映像.dmg", "image.iso", "光盘.ISO", "安装.dMg"] {
+        require(actions(MenuContext(scene: .file, filenames: [name])) == pack + [.mount, .browseImage, .extractImage, .verifyImage, .eject])
     }
     var command = config.entry("archive.encrypt")!
     command.visibleIn = [.folder]
     config.put(command)
-    require(actions(MenuContext(scene: .file)) == [.zip, .pack])
-    require(actions(MenuContext(scene: .folder)) == pack)
+    require(actions(MenuContext(scene: .file)) == [.zip, .pack, .makeImage])
+    require(actions(MenuContext(scene: .folder)) == pack + [.makeImage])
     var group = config.entry("archives")!
     group.enabled = false
     config.put(group)
-    require(actions(MenuContext(selection: [sample])).isEmpty)
+    require(actions(MenuContext(selection: [sample])) == [.preview, .convert, .test])
     try prefs.save(config, replacing: migrated)
     try require(prefs.startup().0 == config && prefs.menuConfiguration() == config)
     let preserved = try manager.contentsOfDirectory(at: prefs.path("Preserved"), includingPropertiesForKeys: nil)
@@ -272,7 +277,7 @@ func batchMenuTests() throws {
     let prefs = Preferences(root: base)
     var legacy = Configuration()
     legacy.schemaVersion = 4
-    legacy.entries.removeAll { $0.archiveAction == .separate }
+    legacy.entries.removeAll { $0.archiveAction == .separate || v6EntryIDs.contains($0.id) }
     legacy.selectNewFile = false
     legacy.remove(legacy.entry("archives")!)
     legacy.put(MenuEntry(kind: .group, title: "分别压缩每个项目…"))
@@ -285,7 +290,7 @@ func batchMenuTests() throws {
     require(migrated.archive == ArchivePreferences(selectResults: false))
     require(migrated.entry("archives") == nil && migrated.entry("archive.separate")?.parent == "")
     require(migrated.entry("archive.separate")?.title == "分别压缩每个项目… 2")
-    require(migrated.entries.filter { $0.archiveAction != .separate } == legacy.entries)
+    require(migrated.entries.filter { $0.archiveAction != .separate && !v6EntryIDs.contains($0.id) } == legacy.entries)
     try require(prefs.startup().0 == migrated && Data(contentsOf: prefs.live) == bytes)
 
     var config = migrated
@@ -305,7 +310,7 @@ func batchMenuTests() throws {
     require(commands(selection).compactMap(\.archiveAction) == [.extract, .here, .unpack, .pack])
     require(commands(selection).first?.title == "分别解压到同名文件夹")
     let mixed = MenuContext(selection: [first, extra])
-    require(commands(mixed).compactMap(\.archiveAction) == [.zip, .pack, .encrypt, .separate])
+    require(commands(mixed).compactMap(\.archiveAction) == [.zip, .pack, .encrypt, .separate, .makeImage])
     require(commands(mixed).first?.title == "合并压缩为 7Z")
     require(commands(MenuContext(scene: .folder)).first?.title == "快速压缩为 7Z")
     require(commands(MenuContext(selection: [first, original])).isEmpty)
@@ -336,6 +341,68 @@ func batchMenuTests() throws {
     print("PASS: v4 upgrade, batch and split-volume menus, archive preferences validation and backup")
 }
 try batchMenuTests()
+
+func archiveToolMenuTests() throws {
+    let base = root.appendingPathComponent("v5-menu", isDirectory: true)
+    try manager.createDirectory(at: base, withIntermediateDirectories: false)
+    let prefs = Preferences(root: base)
+    var old = Configuration()
+    old.schemaVersion = 5
+    old.entries.removeAll { v6EntryIDs.contains($0.id) }
+    old.remove(old.entry("archives")!)
+    old.put(MenuEntry(kind: .group, title: "压缩包工具"))
+    old.put(MenuEntry(id: "archive.pack", title: "创建磁盘映像…"))
+    old.archive = ArchivePreferences(format: "7Z", level: 9, smart: false, fast: false, limit: 1)
+    let data = try PropertyListEncoder().encode(old)
+    try data.write(to: prefs.live)
+    let config = try prefs.menuConfiguration()
+    require(config.archive == old.archive && config.entries.filter { !v6EntryIDs.contains($0.id) } == old.entries)
+    require(config.entry("archiveTools")?.title == "压缩包工具 2")
+    require(config.entry("archive.makeImage")?.title == "创建磁盘映像… 2")
+    require(config.entry("archive.makeImage")?.parent == "" && config.entry("archives") == nil)
+    try require(prefs.startup().0 == config && Data(contentsOf: prefs.live) == data)
+    let cache = MenuCache(preferences: prefs)
+    func menu(_ selection: [URL]) -> NSMenu { cache.menu(MenuContext(selection: selection), action: nil) }
+    let image = base.appendingPathComponent("样例.ISO", isDirectory: false)
+    let archive = base.appendingPathComponent("示例.zip.001", isDirectory: false)
+    let fake = base.appendingPathComponent("目录.dmg", isDirectory: true)
+    try marker.write(to: image)
+    try marker.write(to: archive)
+    try manager.createDirectory(at: fake, withIntermediateDirectories: false)
+    require(ArchiveRequest.imageSuffix(image) == ".iso" && ArchiveRequest.isImage(image))
+    require(!ArchiveRequest.isArchive(image) && !ArchiveRequest.isImage(fake) && !ArchiveRequest.isImage(archive))
+    require(!ArchiveRequest.isImage(base.appendingPathComponent("image.dmg.bak")))
+    let diskMenu = menu([image])
+    let archiveMenu = menu([archive])
+    let tools = archiveMenu.item(withTitle: "压缩包工具 2")?.submenu
+    let disk = diskMenu.item(withTitle: "磁盘映像")?.submenu
+    require(tools?.items.compactMap { cache.entry(for: $0.tag)?.archiveAction } == [.preview, .convert, .test])
+    require(disk?.items.compactMap { cache.entry(for: $0.tag)?.archiveAction } == [.mount, .browseImage, .extractImage, .verifyImage, .eject])
+    require(diskMenu.item(withTitle: "压缩包工具 2") == nil && archiveMenu.item(withTitle: "磁盘映像") == nil)
+    require(menu([fake]).item(withTitle: "磁盘映像") == nil)
+    require(menu([image, archive]).item(withTitle: "磁盘映像") == nil)
+    require(menu([image, original]).item(withTitle: "创建磁盘映像… 2") == nil)
+    require(menu([]).item(withTitle: "压缩包工具 2") == nil && menu([]).item(withTitle: "磁盘映像") == nil)
+    let preview = config.menuBlocks(MenuContext(scene: .file, filenames: [archive.lastPathComponent]), installed: { _ in true })
+    require(preview.first { $0.id == "archiveTools" }?.items.map(\.title) == tools?.items.map(\.title))
+    var changed = config
+    var renamed = changed.entry("archive.preview")!
+    renamed.title = "内容预览"
+    changed.put(renamed)
+    try prefs.save(changed, replacing: config)
+    let renamedMenu = menu([archive]).item(withTitle: "压缩包工具 2")?.submenu
+    require(renamedMenu?.item(withTitle: "内容预览")?.tag == tools?.item(withTitle: "查看压缩包内容…")?.tag)
+    let preserved = try manager.contentsOfDirectory(at: prefs.path("Preserved"), includingPropertiesForKeys: nil)
+    try require(preserved.count == 1 && Data(contentsOf: preserved[0]) == data)
+    let backup = base.appendingPathComponent("tools.macright")
+    try prefs.exportPackage(changed, to: backup)
+    let dest = Preferences(root: base.appendingPathComponent("reimport"))
+    try require(dest.importPackage(from: backup, previous: Configuration()) == changed)
+    changed.entries.removeAll { $0.archiveAction == .verifyImage }
+    mustFail { _ = try Configuration.decode(PropertyListEncoder().encode(changed)) }
+    print("PASS: archive and image menus, preview parity, v5 migration, tag stability and backup")
+}
+try archiveToolMenuTests()
 
 func phaseFour() throws {
     var config = Configuration()
@@ -452,7 +519,7 @@ func phaseFive() throws {
     require(commands(.background).count == 15)
     require(!commands(.background).contains("newFolder"))
     require(commands(.file).contains("newFolder") && commands(.folder).contains("newFolder"))
-    let multi = ["copy", "newFolder", "archive.zip", "archive.pack", "archive.encrypt", "archive.separate"]
+    let multi = ["copy", "newFolder", "archive.zip", "archive.pack", "archive.encrypt", "archive.separate", "archive.makeImage"]
     require(commands(.files, ["a.sql", "b.java"]) == multi)
     require(commands(.folders) == multi && commands(.mixed, ["a.js"]) == multi)
     let group = MenuEntry(kind: .group, title: "开发组", submenu: true)
@@ -467,7 +534,7 @@ func phaseFive() throws {
     config.moveMenu([group.id], into: "files")
     require(config.entry(group.id)?.parent == "")
     config.moveMenu([group.id], into: "", before: "files")
-    require(config.children("").map(\.id) == ["md","copy","newFolder",group.id,"files","archives","tools"])
+    require(config.children("").map(\.id) == ["md","copy","newFolder",group.id,"files","archives","archiveTools","diskImages","tools"])
     var idea = config.entry("idea")!
     idea.visibleIn = [.file, .files, .folder]
     idea.extensions = MenuEntry.suffixes(" *.JAVA, .xml，properties;java  TAR.gz ")
@@ -477,7 +544,7 @@ func phaseFive() throws {
     require(!commands(.background).contains("idea") && commands(.folder).contains("idea"))
     require(commands(.file, ["Demo.JAVA"]).contains("idea"))
     require(!commands(.file, ["Demo.JAVA.bak"]).contains("idea"))
-    require(commands(.files, ["a.Java","b.tar.gz"]) == ["copy","newFolder","idea","archive.zip","archive.pack","archive.encrypt","archive.separate"])
+    require(commands(.files, ["a.Java","b.tar.gz"]) == ["copy","newFolder","idea","archive.zip","archive.pack","archive.encrypt","archive.separate","archive.makeImage"])
     require(commands(.files, ["a.java","b.png"]) == multi)
     let visible = config.menuBlocks(MenuContext(scene: .file, filenames: ["a.java"]), installed: { $0.id != "vscode" })
     require(visible.first { $0.id == group.id }?.items.map(\.id) == ["idea"])
@@ -571,7 +638,7 @@ func menuCacheTests() throws {
     require(menu().items.allSatisfy { $0.image == nil })
     let multiple = cache.menu(MenuContext(scene: .files), action: nil)
     require(multiple.items.filter { !$0.isSeparatorItem }.map(\.title) ==
-            ["复制完整路径", "新建同级文件夹", "合并压缩为 ZIP", "压缩选项…", "加密压缩…", "分别压缩每个项目…"])
+            ["复制完整路径", "新建同级文件夹", "合并压缩为 ZIP", "压缩选项…", "加密压缩…", "分别压缩每个项目…", "创建磁盘映像…"])
     require(multiple.item(withTitle: "新建同级文件夹")?.tag == shortcut?.tag)
     require(multiple.item(withTitle: "合并压缩为 ZIP")?.tag == quick?.tag && multiple.items.allSatisfy { $0.image == nil })
     let archives = cache.menu(MenuContext(scene: .files, filenames: ["A.zip.001", "B.rar"]), action: nil)
@@ -622,6 +689,21 @@ func archiveRequestTests() throws {
         mustFail { _ = try ArchiveRequest.stage(action: action, urls: [a, original], store: store) }
         mustFail { _ = try ArchiveRequest.stage(action: action, urls: [directory.appendingPathComponent("1.7z.002")], store: store) }
     }
+    let iso = directory.appendingPathComponent("系统.IsO", isDirectory: false)
+    let dmg = directory.appendingPathComponent("资料.DMG", isDirectory: false)
+    for action in [ArchiveAction.preview, .test, .convert, .mount, .eject, .browseImage, .verifyImage, .extractImage] {
+        let archive = [ArchiveAction.preview, .test, .convert].contains(action)
+        for input in archive ? [a, b] : [iso, dmg] {
+            let staged = try ArchiveRequest.stage(action: action, urls: [input], store: store)
+            let received = try ArchiveRequest.receive(staged.0, store: store)
+            require(received.action == action && received.names == [input.lastPathComponent])
+            mustFail { _ = try ArchiveRequest.stage(action: action, urls: [input, input], store: store) }
+            mustFail { _ = try ArchiveRequest.stage(action: action, urls: [directory.appendingPathComponent(input.lastPathComponent, isDirectory: true)], store: store) }
+        }
+        mustFail { _ = try ArchiveRequest.stage(action: action, urls: [archive ? iso : a], store: store) }
+    }
+    let media = try ArchiveRequest.stage(action: .makeImage, urls: [a, original], store: store)
+    try require(ArchiveRequest.receive(media.0, store: store).names == [a.lastPathComponent, original.lastPathComponent])
     print("PASS: single-use private Finder handoff, selection checks and replay rejection")
 }
 try archiveRequestTests()

@@ -24,6 +24,12 @@ func archiveLocationLabel(_ key: String) -> String {
 @MainActor
 struct ArchiveView: View {
     @ObservedObject var model: ArchiveModel
+    @ObservedObject var browser: ArchiveBrowser
+    @State private var confirmISO = false
+    init(model: ArchiveModel) {
+        self.model = model
+        browser = model.browser
+    }
     @Environment(\.scenePhase) private var scenePhase
     @State private var revealPassword = false
     @State private var proposedFormat: ArchiveFormat?
@@ -37,7 +43,8 @@ struct ArchiveView: View {
     private var sourceDirectory: URL? { model.inputs.first?.deletingLastPathComponent() }
     private var destination: URL? { model.destination ?? sourceDirectory }
     private var sourceIcon: String {
-        if model.extracting { return "doc.zipper" }
+        if model.mode == .browseImage { return "opticaldisc" }
+        if model.extracting || model.mode == .convert { return "doc.zipper" }
         if model.inputs.count > 1 { return "doc.on.doc.fill" }
         guard let first = model.inputs.first else { return "archivebox.fill" }
         return first.hasDirectoryPath ? "folder.fill" : "doc.fill"
@@ -47,7 +54,9 @@ struct ArchiveView: View {
         if model.inputs.count > 1 {
             return model.extracting ? "已选择 \(model.inputs.count) 个压缩包" : "已选择 \(model.inputs.count) 个项目"
         }
-        return model.inputs.first?.lastPathComponent ?? (model.extracting ? "选择压缩包" : "选择文件或文件夹")
+        if let first = model.inputs.first { return first.lastPathComponent }
+        if model.mode == .browseImage { return "选择磁盘映像" }
+        return model.extracting || model.mode == .convert ? "选择压缩包" : "选择文件或文件夹"
     }
     private var sourceDetail: String {
         if model.inputs.count > 1 {
@@ -55,30 +64,54 @@ struct ArchiveView: View {
             return model.inputs.count > 3 ? names + " 等" : names
         }
         if let sourceDirectory { return sourceDirectory.path }
+        if model.mode == .browseImage { return "选择 DMG 或 ISO，查看内容、验证或挂载。" }
+        if model.mode == .makeImage { return "将同一目录中的项目打包成 DMG 或 ISO。" }
+        if model.mode.single { return "选择一个压缩包，分卷包请选择首卷（.001）。" }
         return model.extracting ? "可多选压缩包。分卷文件请选择首卷（.001）。" : "可多选同一目录下的项目，合并或分别压缩。"
+    }
+
+    private var modes: [ArchiveMode] {
+        model.mode.image ? [.makeImage, .browseImage] : [.pack, .unpack, .preview, .convert]
     }
 
     var body: some View {
         VStack(spacing: 14) {
-            Picker("操作", selection: Binding(get: { model.extracting }, set: { model.setExtracting($0) })) {
-                Label("压缩文件", systemImage: "archivebox").tag(false)
-                Label("解压文件", systemImage: "square.and.arrow.down").tag(true)
+            Picker("操作", selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
+                ForEach(modes, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden()
             .frame(maxWidth: .infinity, alignment: .leading)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     source
+                    if model.mode.browser && !model.inputs.isEmpty {
+                        panel { ArchiveBrowserView(model: model, browser: browser) }
+                    }
                     panel {
-                        if model.extracting { extractionOptions } else { compressionOptions }
-                        Divider()
+                        if model.mode == .makeImage {
+                            imageOptions
+                        } else if model.mode == .convert {
+                            row("原包密码") {
+                                SecureField("可选，原压缩包加密时使用", text: $model.sourcePassword)
+                                    .accessibilityLabel("原包密码").frame(maxWidth: 420)
+                            }
+                            Divider()
+                            compressionOptions
+                            Text(model.encrypted ? "新压缩包使用下方设置的新密码。" : "新压缩包不会沿用原密码。如需加密，请开启密码保护。")
+                                .font(.callout).foregroundStyle(.secondary)
+                        } else if model.mode == .unpack || model.mode == .preview {
+                            extractionOptions
+                        } else if model.mode == .pack {
+                            compressionOptions
+                        }
+                        if model.mode != .browseImage { Divider() }
                         location
                     }
-                    if model.extracting {
+                    if model.mode == .unpack {
                         extractionPassword
-                    } else {
+                    } else if !model.extracting {
                         encryption
-                        advancedOptions
+                        if !model.mode.image { advancedOptions }
                     }
                 }
                 .padding(2)
@@ -96,6 +129,10 @@ struct ArchiveView: View {
         .onDisappear { revealPassword = false }
         .onChange(of: scenePhase) { if $0 != .active { revealPassword = false } }
         .onChange(of: model.revision) { _ in resetEditingState() }
+        .alert("改用 ISO 并关闭密码保护？", isPresented: $confirmISO) {
+            Button("取消", role: .cancel) {}
+            Button("改用 ISO") { model.encrypted = false; model.clearPasswords(); model.imageFormat = "ISO" }
+        } message: { Text("ISO 不支持加密，已输入的密码会清空。") }
         .alert("切换压缩格式？", isPresented: Binding(
             get: { proposedFormat != nil }, set: { if !$0 { proposedFormat = nil } }
         ), presenting: proposedFormat) { format in
@@ -107,6 +144,7 @@ struct ArchiveView: View {
     }
 
     private func resetEditingState() {
+        confirmISO = false
         proposedFormat = nil
         revealPassword = false
         showSelection = false
@@ -159,6 +197,40 @@ struct ArchiveView: View {
             Spacer(minLength: 0)
             content()
         }.frame(minHeight: 24)
+    }
+
+    @ViewBuilder private var imageOptions: some View {
+        row("映像名称") {
+            HStack(spacing: 6) {
+                TextField("不含扩展名", text: $model.name).accessibilityLabel("映像名称")
+                Text(suffix).foregroundStyle(.secondary).fixedSize()
+            }.frame(maxWidth: 420)
+        }
+        Divider()
+        row("映像格式") {
+            Picker("映像格式", selection: Binding(get: { model.imageFormat }, set: { next in
+                if next == "ISO" && model.encrypted { confirmISO = true }
+                else { model.imageFormat = next }
+            })) {
+                Text("DMG").tag("DMG")
+                Text("ISO").tag("ISO")
+            }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 310)
+        }
+        Divider()
+        if model.imageFormat == "DMG" {
+            row("映像类型") {
+                Picker("映像类型", selection: $model.imageMode) {
+                    Text("压缩只读").tag("compressed")
+                    Text("只读").tag("readonly")
+                    Text("读写").tag("readwrite")
+                }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 310)
+            }
+            if model.imageMode == "readwrite" {
+                Text("读写映像额外预留 64 MiB 空间。").font(.callout).foregroundStyle(.secondary)
+            }
+        } else {
+            row("文件系统") { Text("ISO 9660 + Joliet · 只读数据光盘").foregroundStyle(.secondary) }
+        }
     }
 
     @ViewBuilder private var compressionOptions: some View {
@@ -221,6 +293,13 @@ struct ArchiveView: View {
     }
 
     @ViewBuilder private var extractionOptions: some View {
+        if model.mode == .unpack && model.inputs.count == 1 {
+            row("压缩包") {
+                Button("查看压缩包内容") { model.setMode(.preview) }
+                Button("测试完整性", action: model.testArchive)
+            }
+            Divider()
+        }
         row("解压方式") {
             Picker("解压方式", selection: $model.here) {
                 Text("同名文件夹").tag(false)
@@ -267,6 +346,8 @@ struct ArchiveView: View {
         }
     }
 
+    private var canEncrypt: Bool { model.mode.image ? model.imageFormat == "DMG" : model.format.supportsEncryption }
+
     private var encryption: some View {
         panel {
             HStack(spacing: 10) {
@@ -277,7 +358,7 @@ struct ArchiveView: View {
                     Text(encryptionHint).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if model.format.supportsEncryption {
+                if canEncrypt {
                     Toggle("密码保护", isOn: $model.encrypted).toggleStyle(.switch).labelsHidden()
                         .onChange(of: model.encrypted) { enabled in
                             revealPassword = false
@@ -287,6 +368,12 @@ struct ArchiveView: View {
                             }
                             focused = enabled ? .password : nil
                         }
+                } else if model.mode.image {
+                    Button("改用 DMG 加密") {
+                        model.imageFormat = "DMG"
+                        model.encrypted = true
+                        focused = .password
+                    }
                 } else {
                     Button("改用 7Z 加密") {
                         model.setFormat(.seven)
@@ -296,16 +383,16 @@ struct ArchiveView: View {
                     }
                 }
             }
-            if model.encrypted && model.format.supportsEncryption {
+            if model.encrypted && canEncrypt {
                 Divider()
                 passwordRow("密码", value: $model.password, placeholder: "请输入密码")
                 passwordRow("确认密码", value: $model.confirmation, placeholder: "再次输入密码", confirm: true)
-                if model.format == .seven {
+                if !model.mode.image && model.format == .seven {
                     Divider()
                     row("加密文件名") {
                         Toggle("加密文件名", isOn: $model.hideNames).toggleStyle(.switch).labelsHidden()
                     }
-                } else {
+                } else if !model.mode.image {
                     Text("ZIP 密码仅支持可打印的半角 ASCII 字符。需要中文密码时请使用 7Z。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -314,6 +401,7 @@ struct ArchiveView: View {
     }
 
     private var encryptionHint: String {
+        if model.mode.image { return canEncrypt ? "AES-256 · 挂载时需要密码" : "ISO 不支持密码保护。" }
         switch model.format {
         case .seven: return "AES-256 · 可隐藏包内文件名"
         case .zip: return "AES-256 · 包内文件名仍然可见"
@@ -429,11 +517,17 @@ struct ArchiveView: View {
     }
 
     private var suffix: String {
-        "." + model.format.suffix + (model.split && model.format.canSplit ? ".001" : "")
+        if model.mode.image { return "." + model.imageFormat.lowercased() }
+        return "." + model.format.suffix + (model.split && model.format.canSplit ? ".001" : "")
     }
 
     private var outputHint: String {
         guard !model.inputs.isEmpty else { return "保留原文件" }
+        if model.mode.browser {
+            guard let catalog = browser.catalog else { return "保留原文件" }
+            let location = model.mode == .preview && model.here ? "当前位置" : "同名文件夹"
+            return "已选 \(catalog.selected) / \(catalog.count) 项 · \(location)"
+        }
         if model.extracting {
             if model.inputs.count > 1 {
                 return model.here ? "提取到同一位置 · 重名自动编号" : "分别解压到 \(model.inputs.count) 个同名文件夹"
@@ -447,6 +541,9 @@ struct ArchiveView: View {
     }
 
     private var startTitle: String {
+        if model.mode.browser { return "提取所选项目" }
+        if model.mode == .convert { return "开始转换" }
+        if model.mode == .makeImage { return "创建映像" }
         if model.extracting { return model.inputs.count > 1 ? "批量解压" : "开始解压" }
         return model.separate && model.inputs.count > 1 ? "分别压缩" : "开始压缩"
     }
@@ -456,24 +553,38 @@ struct ArchiveView: View {
             Text(outputHint).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(.secondary).font(.callout).help(outputHint)
             Spacer()
-            Button("重置", action: model.reset).fixedSize()
+            Button("重置") {
+                let mode = model.mode
+                model.reset()
+                model.setMode(mode)
+            }.fixedSize()
             Button(startTitle, action: model.start)
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                .disabled(model.inputs.isEmpty || invalidSize).fixedSize()
+                .disabled(model.inputs.isEmpty || invalidSize ||
+                          (model.mode.browser && (browser.catalog?.hasSelection != true || browser.busy || browser.locked != nil)))
+                .fixedSize()
         }
     }
 
     private func chooseSource() {
         let panel = NSOpenPanel()
         panel.prompt = "选择"
-        panel.message = model.extracting ? "可选择多个压缩包。分卷文件只需选择首卷（.001）。" : "请选择同一目录中的文件或文件夹。"
-        panel.canChooseDirectories = !model.extracting
-        panel.allowsMultipleSelection = true
-        if model.extracting { panel.delegate = ArchivePanelFilter.shared }
+        panel.canChooseDirectories = model.mode == .pack || model.mode == .makeImage
+        panel.allowsMultipleSelection = !model.mode.single
+        if model.mode == .browseImage {
+            panel.delegate = ArchivePanelFilter.images
+            panel.message = "请选择一个 DMG 或 ISO 映像。"
+        } else if !panel.canChooseDirectories {
+            panel.delegate = ArchivePanelFilter.shared
+            panel.message = model.mode.single ? "请选择一个压缩包，分卷包只需选择 .001 首卷。" : "可选择多个压缩包。分卷文件只需选择首卷（.001）。"
+        } else {
+            panel.message = "请选择同一目录中的文件或文件夹。"
+        }
         if let sourceDirectory { panel.directoryURL = sourceDirectory }
         let revision = model.revision
         guard panel.runModal() == .OK, model.revision == revision else { return }
         model.setInputs(panel.urls)
+        if model.mode.browser { model.preview() }
     }
 
     private func chooseDestination() {
@@ -491,8 +602,11 @@ struct ArchiveView: View {
 
 // 与访达共用复合后缀判断，目录始终允许进入。
 private final class ArchivePanelFilter: NSObject, NSOpenSavePanelDelegate {
-    static let shared = ArchivePanelFilter()
+    static let shared = ArchivePanelFilter(images: false)
+    static let images = ArchivePanelFilter(images: true)
+    private let imageOnly: Bool
+    private init(images: Bool) { imageOnly = images }
     func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
-        url.hasDirectoryPath || ArchiveRequest.isArchive(url)
+        url.hasDirectoryPath || (imageOnly ? ArchiveRequest.isImage(url) : ArchiveRequest.openSuffix(url) != nil)
     }
 }

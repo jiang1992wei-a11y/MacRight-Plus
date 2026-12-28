@@ -192,7 +192,7 @@ extension Preferences {
         let old = try? Data(contentsOf: live)
         let oldVersion = try old.map { try schema(of: $0) }
         let bytes: Data
-        // v2 至 v4 仅在内存中补入命令和偏好。未编辑设置时保留旧版可读的磁盘配置，方便回滚。
+        // 旧版仅在内存中补入命令和偏好。未编辑设置时保留旧版可读的磁盘配置，方便回滚。
         if let old, let oldVersion, (2..<Configuration.version).contains(oldVersion), sealed == config {
             bytes = old
         } else {

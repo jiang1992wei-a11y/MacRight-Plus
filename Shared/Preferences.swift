@@ -44,8 +44,26 @@ struct MenuEntry: Identifiable, Codable, Equatable {
     ]
     static let archiveEntries = [MenuEntry(id: "archives", kind: .group, title: "压缩与解压")]
         + archiveCommands.map { MenuEntry(id: "archive." + $0.0.rawValue, title: $0.1, parent: "archives") }
+    private static let archiveTools: [(ArchiveAction, String)] = [
+        (.preview, "查看压缩包内容…"), (.convert, "转换压缩格式…"), (.test, "测试压缩包完整性")
+    ]
+    private static let imageTools: [(ArchiveAction, String)] = [
+        (.mount, "挂载磁盘映像"), (.browseImage, "浏览磁盘映像…"),
+        (.extractImage, "提取到同名文件夹"), (.verifyImage, "验证磁盘映像"),
+        (.eject, "推出磁盘映像")
+    ]
+    private static let createImage: (ArchiveAction, String) = (.makeImage, "创建磁盘映像…")
+    static let additionalEntries: [MenuEntry] = {
+        var items = [MenuEntry(id: "archive." + createImage.0.rawValue, title: createImage.1, parent: "archives")]
+        for (id, title, tools) in [("archiveTools", "压缩包工具", archiveTools), ("diskImages", "磁盘映像", imageTools)] {
+            items.append(MenuEntry(id: id, kind: .group, title: title, submenu: true))
+            items += tools.map { MenuEntry(id: "archive." + $0.0.rawValue, title: $0.1, parent: id) }
+        }
+        return items
+    }()
     private static let archiveActions: [String: ArchiveAction] = Dictionary(
-        uniqueKeysWithValues: archiveCommands.map { ("archive." + $0.0.rawValue, $0.0) }
+        uniqueKeysWithValues: (archiveCommands + [createImage] + archiveTools + imageTools)
+            .map { ("archive." + $0.0.rawValue, $0.0) }
     )
     static let archiveTitles = Dictionary(uniqueKeysWithValues: archiveCommands)
 
@@ -83,6 +101,13 @@ struct MenuEntry: Identifiable, Codable, Equatable {
             case "archive.zip": return "archivebox"
             case "archive.separate": return "square.stack.3d.up"
             case "archive.encrypt": return "lock"
+            case "archive.preview", "archive.browseImage": return "eye"
+            case "archive.convert": return "arrow.left.arrow.right"
+            case "archive.test", "archive.verifyImage": return "checkmark.shield"
+            case "archive.makeImage": return "externaldrive.badge.plus"
+            case "archive.mount": return "externaldrive"
+            case "archive.eject": return "eject"
+            case "archive.extractImage": return "folder.badge.plus"
             case "terminal", "cmux", "sh": return "terminal"
             case "vscode", "idea": return "chevron.left.forwardslash.chevron.right"
             case "xlsx": return "tablecells"
@@ -103,7 +128,7 @@ struct MenuEntry: Identifiable, Codable, Equatable {
 }
 
 struct Configuration: Codable, Equatable {
-    static let version = 5
+    static let version = 6
     var schemaVersion = version
     var automaticBackup = true
     var backupLimit = 10
@@ -127,7 +152,7 @@ struct Configuration: Codable, Equatable {
         MenuEntry(id: "json", title: "新建 JSON 文件", parent: "files"),
         MenuEntry(id: "yaml", title: "新建 YAML 文件", parent: "files"),
         MenuEntry(id: "custom", title: "新建自定义文件…", parent: "files"),
-    ] + MenuEntry.archiveEntries + [
+    ] + MenuEntry.archiveEntries + MenuEntry.additionalEntries + [
         MenuEntry(id: "tools", kind: .group, title: "打开方式"),
         MenuEntry(id: "vscode", title: "使用 VS Code 打开", parent: "tools"),
         MenuEntry(id: "idea", title: "使用 IntelliJ IDEA 打开", parent: "tools"),
@@ -198,7 +223,7 @@ struct Configuration: Codable, Equatable {
         for item in entries {
             guard !item.id.isEmpty, (item.kind == .template || item.attachment == nil),
                   (item.kind == .command || !commands.contains(item.id)),
-                  (!["tools", "files", "archives"].contains(item.id) || item.kind == .group) else {
+                  (!["tools", "files", "archives", "archiveTools", "diskImages"].contains(item.id) || item.kind == .group) else {
                 throw SettingsError("菜单类型与标识不匹配。")
             }
             if let icon = item.iconPNG, icon.count > 65536 || !icon.starts(with: [137,80,78,71,13,10,26,10]) {
@@ -346,6 +371,24 @@ extension Configuration {
                 let tools = config.entries.firstIndex { $0.id == "tools" } ?? config.entries.endIndex
                 config.entries.insert(contentsOf: added, at: tools)
             }
+        }
+        if version < 6 {
+            // 不重建用户已删除的“压缩与解压”分组。创建映像跟随现有的压缩入口。
+            let parent = config.entry("archive.pack")?.parent ?? ""
+            var names = Set(config.entries.map(\.title))
+            let existing = Set(config.entries.map(\.id))
+            var added = MenuEntry.additionalEntries.filter { !existing.contains($0.id) }
+            for i in added.indices {
+                if added[i].archiveAction == .makeImage { added[i].parent = parent }
+                let title = added[i].title
+                var n = 2
+                while !names.insert(added[i].title).inserted {
+                    added[i].title = "\(title) \(n)"
+                    n += 1
+                }
+            }
+            let tools = config.entries.firstIndex { $0.id == "tools" } ?? config.entries.endIndex
+            config.entries.insert(contentsOf: added, at: tools)
         }
         try config.validate()
         return config

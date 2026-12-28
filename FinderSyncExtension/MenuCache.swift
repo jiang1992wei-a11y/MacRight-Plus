@@ -56,7 +56,8 @@ final class MenuCache {
         // 先完成空白处菜单预热。压缩按钮只有选中项目时才出现，下一轮主队列再缓存图标。
         DispatchQueue.main.async { [weak self] in
             guard let self, self.config.showIcons else { return }
-            for item in self.config.entries where item.enabled && item.archiveAction != nil {
+            for item in self.config.entries where item.enabled &&
+                (item.archiveAction != nil || item.id == "archiveTools" || item.id == "diskImages") {
                 _ = self.icon(item)
             }
         }
