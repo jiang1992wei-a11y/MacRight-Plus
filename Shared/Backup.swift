@@ -192,8 +192,8 @@ extension Preferences {
         let old = try? Data(contentsOf: live)
         let oldVersion = try old.map { try schema(of: $0) }
         let bytes: Data
-        // v2 仅需在内存中增加命令。未编辑设置时保留旧版可读的磁盘配置，方便回滚。
-        if let old, oldVersion == 2, sealed == config {
+        // v2/v3 仅需在内存中增加命令。未编辑设置时保留旧版可读的磁盘配置，方便回滚。
+        if let old, let oldVersion, (2..<Configuration.version).contains(oldVersion), sealed == config {
             bytes = old
         } else {
             if let oldVersion, oldVersion < Configuration.version { try protect(live) }

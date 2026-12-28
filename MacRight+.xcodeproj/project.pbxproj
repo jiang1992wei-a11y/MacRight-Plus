@@ -7,6 +7,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		130000000000000000000011 /* ArchiveRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130000000000000000000001 /* ArchiveRequest.swift */; };
+		130000000000000000000012 /* ArchiveRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130000000000000000000001 /* ArchiveRequest.swift */; };
+		130000000000000000000013 /* ArchiveTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130000000000000000000002 /* ArchiveTypes.swift */; };
+		130000000000000000000014 /* ArchiveEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130000000000000000000003 /* ArchiveEngine.swift */; };
+		130000000000000000000015 /* ArchiveModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130000000000000000000004 /* ArchiveModel.swift */; };
+		130000000000000000000016 /* ArchiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130000000000000000000005 /* ArchiveView.swift */; };
 		AF3425E50000000000000001 /* CmuxLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF3425E50000000000000002 /* CmuxLauncher.swift */; };
 		AF3425E50000000000000003 /* Templates in Resources */ = {isa = PBXBuildFile; fileRef = AF3425E50000000000000004 /* Templates */; };
 		089F10D84854486DF0CEEC5A /* Constants.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3411A4C0A522F25D8B8CAB4 /* Constants.swift */; };
@@ -55,6 +61,11 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		130000000000000000000001 /* ArchiveRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveRequest.swift; sourceTree = "<group>"; };
+		130000000000000000000002 /* ArchiveTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveTypes.swift; sourceTree = "<group>"; };
+		130000000000000000000003 /* ArchiveEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveEngine.swift; sourceTree = "<group>"; };
+		130000000000000000000004 /* ArchiveModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveModel.swift; sourceTree = "<group>"; };
+		130000000000000000000005 /* ArchiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveView.swift; sourceTree = "<group>"; };
 		D92200000000000000000110 /* Version.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Version.xcconfig; sourceTree = "<group>"; };
 		AF3425E50000000000000002 /* CmuxLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CmuxLauncher.swift; sourceTree = "<group>"; };
 		AF3425E50000000000000004 /* Templates */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Templates; sourceTree = "<group>"; };
@@ -108,6 +119,7 @@
 				031156A4E24F8D73AB2230D6 /* Preferences.swift */,
 				DB8888888888888888888880 /* Backup.swift */,
 				DF8888888888888888888880 /* MenuPresentation.swift */,
+				130000000000000000000001 /* ArchiveRequest.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -119,6 +131,9 @@
 				44CCDDD6921625A40E2B4529 /* Info.plist */,
 				5CF0B91BC964560DE6BECABF /* MacRight.entitlements */,
 				3907076461CCA0EF33E646FD /* MacRightApp.swift */,
+				130000000000000000000002 /* ArchiveTypes.swift */,
+				130000000000000000000003 /* ArchiveEngine.swift */,
+				130000000000000000000004 /* ArchiveModel.swift */,
 				FCFFCB1E0901CD532913F4E8 /* Views */,
 			);
 			path = MacRight;
@@ -162,6 +177,7 @@
 				DC8888888888888888888880 /* BackupView.swift */,
 				DE8888888888888888888880 /* MenuWorkspace.swift */,
 				C96F54CAFBF9218035FECCCA /* SettingsView.swift */,
+				130000000000000000000005 /* ArchiveView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -194,6 +210,7 @@
 				54F33D601FC16596155F6C49 /* Sources */,
 				B7DDEAEBE978806F4358E268 /* Resources */,
 				0CCFA39A1733E59E25DBDF81 /* Embed Foundation Extensions */,
+				130000000000000000000020 /* Embed 7-Zip */,
 			);
 			buildRules = (
 			);
@@ -257,6 +274,21 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		130000000000000000000020 /* Embed 7-Zip */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Embed 7-Zip";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/Scripts/embed-7zip.sh\" \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		54F33D601FC16596155F6C49 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -270,6 +302,11 @@
 				3413CBC79714FF9D3294B5DE /* Preferences.swift in Sources */,
 				DB8888888888888888888881 /* Backup.swift in Sources */,
 				DF8888888888888888888881 /* MenuPresentation.swift in Sources */,
+				130000000000000000000011 /* ArchiveRequest.swift in Sources */,
+				130000000000000000000013 /* ArchiveTypes.swift in Sources */,
+				130000000000000000000014 /* ArchiveEngine.swift in Sources */,
+				130000000000000000000015 /* ArchiveModel.swift in Sources */,
+				130000000000000000000016 /* ArchiveView.swift in Sources */,
 				370FC535A8D3844247E2F30E /* SettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -286,6 +323,7 @@
 				E766220A90ACD294ED1E6E0B /* Preferences.swift in Sources */,
 				DB8888888888888888888882 /* Backup.swift in Sources */,
 				DF8888888888888888888882 /* MenuPresentation.swift in Sources */,
+				130000000000000000000012 /* ArchiveRequest.swift in Sources */,
 				294B434D335BE573E5D13C5C /* TerminalLauncher.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

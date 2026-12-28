@@ -12,6 +12,7 @@ macOS has long lacked a built-in "New File" option in Finder's context menu — 
 
 ## Features
 
+- **Archive tools** — Create and extract ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2 and TAR.XZ. RAR is extraction-only. ZIP and 7Z support AES-256.
 - **New Sibling Folder** — When the list fills the window, right-click any file or folder and choose “新建同级文件夹”. This creates one empty folder alongside the selection and leaves the selected items in place. Finder's own New Folder command remains available on the background.
 - **New Text File** — Create an empty `.txt` file in the current directory
 - **New Word Document** — Create a blank `.docx` file
@@ -24,6 +25,14 @@ macOS has long lacked a built-in "New File" option in Finder's context menu — 
 - **Open in Editor** — Open the current folder or a selected item in VS Code or IntelliJ IDEA. Only installed editors appear.
 
 By default, Finder selects the new file or folder. Press Return to rename it. Multiple selections offer Copy Full Path and, when all items share a parent directory, New Sibling Folder. Editors and custom apps can opt into multiple selection.
+
+## Archive tools
+
+Right-click items in one folder to create a single ZIP or choose compression settings. Encrypted creation defaults to 7Z with hidden names. ZIP keeps names visible and requires printable ASCII passwords. Use 7Z for Unicode passwords. Right-click one archive to extract beside it, into a new folder, or to a chosen destination. The app displays progress, cancellation and password prompts. It may request folder access.
+
+The app handles one job at a time. Originals are retained and collisions get a numbered suffix. Archives with unsafe paths, symbolic links, hard links or special files are rejected. Extraction checks for up to 200,000 entries, 256 path components and 256 GiB of declared data, subject to available disk space. Compressed TAR formats need space for an intermediate TAR.
+
+Saving menu changes upgrades older configurations to schema v4. Export settings before upgrading if you plan to restore them in older versions.
 
 ## Screenshots
 
@@ -59,7 +68,7 @@ python3 Scripts/create_templates.py
 ./build.sh
 ```
 
-> Only Xcode Command Line Tools are required (`xcode-select --install`). Full Xcode is optional.
+> Use Xcode Command Line Tools (`xcode-select --install`). The first build or test downloads and verifies 7-Zip 26.06 for Apple Silicon in `build/dependencies/`. The installed app includes the tool and runs offline without Homebrew. See [third-party notices and source](ThirdParty/7-Zip/README.txt).
 
 ### Enable the Extension
 

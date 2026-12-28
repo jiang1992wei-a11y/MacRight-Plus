@@ -53,6 +53,13 @@ final class MenuCache {
         }
         let elapsed = (ProcessInfo.processInfo.systemUptime - started) * 1000
         Self.log.notice("base menu warmed ms=\(elapsed, privacy: .public)")
+        // 先完成空白处菜单预热。压缩按钮只有选中项目时才出现，下一轮主队列再缓存图标。
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.config.showIcons else { return }
+            for item in self.config.entries where item.enabled && item.archiveAction != nil {
+                _ = self.icon(item)
+            }
+        }
     }
 
     private func observeChanges() {

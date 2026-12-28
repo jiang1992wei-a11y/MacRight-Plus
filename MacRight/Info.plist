@@ -12,6 +12,15 @@
     <string>MacRight+</string>
     <key>CFBundleDisplayName</key>
     <string>MacRight+</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.macright.app.archive</string>
+            <key>CFBundleURLSchemes</key>
+            <array><string>macright-archive</string></array>
+        </dict>
+    </array>
     <!-- Finder Sync 监控的卷在侧边栏使用系统外置盘符号，主应用仍使用 AppIcon。 -->
     <key>CFBundleIcons</key>
     <dict>
@@ -29,5 +38,7 @@
     <string>$(MARKETING_VERSION)</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>在你选择的外置磁盘位置新建文件与文件夹，或处理所选压缩包。</string>
 </dict>
 </plist>

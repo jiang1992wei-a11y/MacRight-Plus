@@ -59,9 +59,13 @@ if [[ "${1:-}" == --test ]]; then
   TEST_DIR=$(mktemp -d "${TMPDIR%/}/MacRightTests.XXXXXX")
   trap 'rm -rf "$TEST_DIR"' EXIT
   cp -R "$PROJECT_DIR/FinderSyncExtension/Resources/Templates" "$TEST_DIR/"
-  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/Shared/Constants.swift" "$PROJECT_DIR/Shared/Preferences.swift" "$PROJECT_DIR/Shared/Backup.swift" "$PROJECT_DIR/Shared/MenuPresentation.swift" "$PROJECT_DIR/FinderSyncExtension/MenuCache.swift" "$PROJECT_DIR/FinderSyncExtension/Actions/FileCreator.swift" \
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/Shared/Constants.swift" "$PROJECT_DIR/Shared/Preferences.swift" "$PROJECT_DIR/Shared/Backup.swift" "$PROJECT_DIR/Shared/MenuPresentation.swift" "$PROJECT_DIR/Shared/ArchiveRequest.swift" "$PROJECT_DIR/FinderSyncExtension/MenuCache.swift" "$PROJECT_DIR/FinderSyncExtension/Actions/FileCreator.swift" \
     "$PROJECT_DIR/Tests/main.swift" -o "$TEST_DIR/test"
   "$TEST_DIR/test" "$TEST_DIR" "$PROJECT_DIR"
+  /bin/bash "$PROJECT_DIR/Scripts/embed-7zip.sh" "$TEST_DIR/Contents" --test
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/MacRight/ArchiveTypes.swift" "$PROJECT_DIR/MacRight/ArchiveEngine.swift" \
+    "$PROJECT_DIR/Tests/ArchiveEngineTests.swift" -o "$TEST_DIR/archives"
+  "$TEST_DIR/archives" "$TEST_DIR/Contents/MacOS/7zz"
   bash "$PROJECT_DIR/Tests/install.sh" "$TEST_DIR"
   exit 0
 fi
@@ -86,6 +90,11 @@ mkdir -p "$APP_DIR/MacOS" "$APP_DIR/Resources"
 mkdir -p "$EXT_DIR/MacOS" "$EXT_DIR/Resources/Templates"
 
 HOST_SOURCES=(
+  "$PROJECT_DIR/Shared/ArchiveRequest.swift"
+  "$PROJECT_DIR/MacRight/ArchiveTypes.swift"
+  "$PROJECT_DIR/MacRight/ArchiveEngine.swift"
+  "$PROJECT_DIR/MacRight/ArchiveModel.swift"
+  "$PROJECT_DIR/MacRight/Views/ArchiveView.swift"
   "$PROJECT_DIR/Shared/Constants.swift"
   "$PROJECT_DIR/Shared/Preferences.swift"
   "$PROJECT_DIR/Shared/Backup.swift"
@@ -98,6 +107,7 @@ HOST_SOURCES=(
 )
 
 EXT_SOURCES=(
+  "$PROJECT_DIR/Shared/ArchiveRequest.swift"
   "$PROJECT_DIR/Shared/Constants.swift"
   "$PROJECT_DIR/Shared/Preferences.swift"
   "$PROJECT_DIR/Shared/Backup.swift"
@@ -150,6 +160,7 @@ plutil -replace NSExtension.NSExtensionPrincipalClass -string FinderSyncExtensio
 echo -n "APPL????" > "$APP_DIR/PkgInfo"
 
 echo "==> Signing and verifying..."
+/bin/bash "$PROJECT_DIR/Scripts/embed-7zip.sh" "$APP_DIR"
 codesign --force --sign - --entitlements "$PROJECT_DIR/FinderSyncExtension/FinderSyncExtension.entitlements" "$APP/$PLUGIN"
 codesign --force --sign - --entitlements "$PROJECT_DIR/MacRight/MacRight.entitlements" "$APP"
 codesign --verify --deep --strict "$APP"

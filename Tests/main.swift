@@ -180,15 +180,16 @@ func folderMigrationTests() throws {
     let prefs = Preferences(root: base)
     var legacy = Configuration()
     legacy.schemaVersion = 2
-    legacy.entries.removeAll { $0.id == "newFolder" }
+    legacy.entries.removeAll { $0.id == "newFolder" || $0.id == "archives" || $0.archiveAction != nil }
     legacy.put(MenuEntry(id: "txt", title: "我的文本", parent: "files", enabled: false))
     legacy.put(MenuEntry(kind: .group, title: MenuEntry.newFolder.title))
     legacy.moveMenu(["tools"], into: "", before: "copy")
     let data = try PropertyListEncoder().encode(legacy)
     try data.write(to: prefs.live)
     let migrated = try prefs.menuConfiguration()
-    require(migrated.schemaVersion == 3 && migrated.entry("newFolder")?.title == "新建同级文件夹 2")
-    require(migrated.entries.filter { $0.id != "newFolder" } == legacy.entries)
+    require(migrated.schemaVersion == Configuration.version && migrated.entry("newFolder")?.title == "新建同级文件夹 2")
+    require(migrated.entries.filter { $0.id != "newFolder" && $0.id != "archives" && $0.archiveAction == nil } == legacy.entries)
+    require(migrated.children("archives").count == 6)
     try require(prefs.startup().0 == migrated && Data(contentsOf: prefs.live) == data)
     var edited = migrated
     var command = edited.entry("newFolder")!
@@ -203,9 +204,67 @@ func folderMigrationTests() throws {
     mustFail { _ = try Configuration.decode(PropertyListEncoder().encode(broken)) }
     legacy.entries.removeAll { $0.id == "txt" }
     mustFail { _ = try Configuration.decode(PropertyListEncoder().encode(legacy)) }
-    print("PASS: v2 menu upgrade, custom name conflicts, original settings preserved, v3 validation")
+    print("PASS: v2 menu upgrade, custom name conflicts, original settings preserved, required commands")
 }
 try folderMigrationTests()
+
+func archiveMenuTests() throws {
+    let base = root.appendingPathComponent("v3-menu")
+    try manager.createDirectory(at: base, withIntermediateDirectories: true)
+    let prefs = Preferences(root: base)
+    var legacy = Configuration()
+    legacy.schemaVersion = 3
+    legacy.entries.removeAll { $0.id == "archives" || $0.archiveAction != nil }
+    legacy.put(MenuEntry(kind: .group, title: "压缩与解压"))
+    legacy.put(MenuEntry(id: "newFolder", title: "压缩选项…", enabled: false))
+    legacy.moveMenu(["tools"], into: "", before: "copy")
+    let data = try PropertyListEncoder().encode(legacy)
+    try data.write(to: prefs.live)
+    var config = try prefs.menuConfiguration()
+    require(config.schemaVersion == 4 && config.entry("archives")?.title == "压缩与解压 2")
+    require(config.entry("archive.pack")?.title == "压缩选项… 2")
+    require(config.entries.filter { $0.id != "archives" && $0.archiveAction == nil } == legacy.entries)
+    try require(prefs.startup().0 == config && Data(contentsOf: prefs.live) == data)
+    let migrated = config
+    func actions(_ context: MenuContext) -> [ArchiveAction] {
+        config.menuBlocks(context, installed: { _ in true }).flatMap { $0.items.compactMap(\.archiveAction) }
+    }
+    let pack: [ArchiveAction] = [.zip, .pack, .encrypt]
+    let unpack: [ArchiveAction] = [.extract, .here, .unpack, .pack]
+    let sample = base.appendingPathComponent("合同.7Z")
+    let fake = base.appendingPathComponent("文件夹.zip", isDirectory: true)
+    try marker.write(to: sample)
+    try manager.createDirectory(at: fake, withIntermediateDirectories: false)
+    require(actions(MenuContext(selection: [sample])) == unpack)
+    require(actions(MenuContext(selection: [fake])) == pack)
+    require(actions(MenuContext(selection: [sample, fake])) == pack)
+    require(actions(MenuContext(selection: [sample, original])).isEmpty)
+    require(actions(MenuContext(selection: [])).isEmpty)
+    require(actions(MenuContext(scene: .background)).isEmpty)
+    for suffix in ["zip", "7Z", "RAR", "tar", "tar.gz", "TAR.xZ", "tar.bz2", "tgz", "txz", "tbz2"] {
+        require(actions(MenuContext(scene: .file, filenames: ["示例." + suffix])) == unpack)
+    }
+    for name in ["目录.zip.bak", "资料.md", "映像.dmg", "image.iso"] {
+        require(actions(MenuContext(scene: .file, filenames: [name])) == pack)
+    }
+    var command = config.entry("archive.encrypt")!
+    command.visibleIn = [.folder]
+    config.put(command)
+    require(actions(MenuContext(scene: .file)) == [.zip, .pack])
+    require(actions(MenuContext(scene: .folder)) == pack)
+    var group = config.entry("archives")!
+    group.enabled = false
+    config.put(group)
+    require(actions(MenuContext(selection: [sample])).isEmpty)
+    try prefs.save(config, replacing: migrated)
+    try require(prefs.startup().0 == config && prefs.menuConfiguration() == config)
+    let preserved = try manager.contentsOfDirectory(at: prefs.path("Preserved"), includingPropertiesForKeys: nil)
+    try require(preserved.count == 1 && Data(contentsOf: preserved[0]) == data)
+    config.entries.removeAll { $0.id == "archive.zip" }
+    mustFail { _ = try Configuration.decode(PropertyListEncoder().encode(config)) }
+    print("PASS: archive menus, file types, single and multi-selection, v3 migration and preservation")
+}
+try archiveMenuTests()
 
 func phaseFour() throws {
     var config = Configuration()
@@ -322,7 +381,7 @@ func phaseFive() throws {
     require(commands(.background).count == 15)
     require(!commands(.background).contains("newFolder"))
     require(commands(.file).contains("newFolder") && commands(.folder).contains("newFolder"))
-    let multi = ["copy", "newFolder"]
+    let multi = ["copy", "newFolder", "archive.zip", "archive.pack", "archive.encrypt"]
     require(commands(.files, ["a.sql", "b.java"]) == multi)
     require(commands(.folders) == multi && commands(.mixed, ["a.js"]) == multi)
     let group = MenuEntry(kind: .group, title: "开发组", submenu: true)
@@ -337,7 +396,7 @@ func phaseFive() throws {
     config.moveMenu([group.id], into: "files")
     require(config.entry(group.id)?.parent == "")
     config.moveMenu([group.id], into: "", before: "files")
-    require(config.children("").map(\.id) == ["md","copy","newFolder",group.id,"files","tools"])
+    require(config.children("").map(\.id) == ["md","copy","newFolder",group.id,"files","archives","tools"])
     var idea = config.entry("idea")!
     idea.visibleIn = [.file, .files, .folder]
     idea.extensions = MenuEntry.suffixes(" *.JAVA, .xml，properties;java  TAR.gz ")
@@ -347,7 +406,7 @@ func phaseFive() throws {
     require(!commands(.background).contains("idea") && commands(.folder).contains("idea"))
     require(commands(.file, ["Demo.JAVA"]).contains("idea"))
     require(!commands(.file, ["Demo.JAVA.bak"]).contains("idea"))
-    require(commands(.files, ["a.Java","b.tar.gz"]) == multi + ["idea"])
+    require(commands(.files, ["a.Java","b.tar.gz"]) == ["copy","newFolder","idea","archive.zip","archive.pack","archive.encrypt"])
     require(commands(.files, ["a.java","b.png"]) == multi)
     let visible = config.menuBlocks(MenuContext(scene: .file, filenames: ["a.java"]), installed: { $0.id != "vscode" })
     require(visible.first { $0.id == group.id }?.items.map(\.id) == ["idea"])
@@ -402,8 +461,15 @@ func menuCacheTests() throws {
         fatalError("首次菜单缺少新建文本")
     }
     require(!cache.ready && cache.entry(for: textItem.tag)?.id == "txt")
-    let shortcut = cache.menu(MenuContext(selection: [original]), action: nil).item(withTitle: "新建同级文件夹")
+    let selected = cache.menu(MenuContext(selection: [original]), action: nil)
+    let shortcut = selected.item(withTitle: "新建同级文件夹")
     require(shortcut?.image != nil && cache.entry(for: shortcut?.tag ?? 0)?.id == "newFolder")
+    let quick = selected.item(withTitle: "快速压缩为 ZIP")
+    require(!cache.ready && quick?.image != nil && cache.entry(for: quick?.tag ?? 0)?.archiveAction == .zip)
+    let archive = cache.menu(MenuContext(scene: .file, filenames: ["测试.rar"]), action: nil)
+    let extract = archive.item(withTitle: "解压到同名文件夹")
+    require(extract?.image != nil && cache.entry(for: extract?.tag ?? 0)?.archiveAction == .extract)
+    require(archive.item(withTitle: "快速压缩为 ZIP") == nil && first.item(withTitle: "压缩选项…") == nil)
     cache.prime()
     waitFor { cache.ready }
     let warmed = menu()
@@ -428,8 +494,10 @@ func menuCacheTests() throws {
     require(menu().item(withTitle: "文件")?.submenu?.item(withTitle: "配置更新后") == nil)
     require(menu().items.allSatisfy { $0.image == nil })
     let multiple = cache.menu(MenuContext(scene: .files), action: nil)
-    require(multiple.items.map(\.title) == ["复制完整路径", "新建同级文件夹"])
-    require(multiple.items.last?.tag == shortcut?.tag && multiple.items.last?.image == nil)
+    require(multiple.items.filter { !$0.isSeparatorItem }.map(\.title) ==
+            ["复制完整路径", "新建同级文件夹", "快速压缩为 ZIP", "压缩选项…", "加密压缩…"])
+    require(multiple.item(withTitle: "新建同级文件夹")?.tag == shortcut?.tag)
+    require(multiple.item(withTitle: "快速压缩为 ZIP")?.tag == quick?.tag && multiple.items.allSatisfy { $0.image == nil })
     print("PASS: cold menu, prewarm, fresh instances, stable tags, settings watcher, immediate reload and cache invalidation")
 }
 try menuCacheTests()
@@ -447,3 +515,18 @@ func sidebarIconTest() throws {
     print("PASS: host app icon and system external drive sidebar symbol")
 }
 try sidebarIconTest()
+
+func archiveRequestTests() throws {
+    let store = Preferences(root: root.appendingPathComponent("handoff", isDirectory: true))
+    let (link, file) = try ArchiveRequest.stage(action: .encrypt, urls: [original, shell], store: store)
+    require(!link.absoluteString.contains(original.lastPathComponent))
+    mustFail { _ = try ArchiveRequest.receive(link.appendingPathComponent("bogus"), store: store) }
+    let task = try ArchiveRequest.receive(link, store: store)
+    require(task.action == .encrypt && task.names == [original.lastPathComponent, shell.lastPathComponent])
+    require(task.resolveParent().path == directory.path && !manager.fileExists(atPath: file.path))
+    mustFail { _ = try ArchiveRequest.receive(link, store: store) }
+    mustFail { _ = try ArchiveRequest.stage(action: .unpack, urls: [original], store: store) }
+    mustFail { _ = try ArchiveRequest.stage(action: .pack, urls: [original, root], store: store) }
+    print("PASS: single-use private Finder handoff, selection checks and replay rejection")
+}
+try archiveRequestTests()

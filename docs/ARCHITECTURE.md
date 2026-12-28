@@ -226,9 +226,17 @@ open(at: directory, using: app)
 主程序和扩展使用 `~/Library/Application Support/MacRight/`。主程序的沙盒读写例外仅覆盖此目录。首次未找到配置时，尝试从旧 App Group 偏好读取终端和三个 Office 开关。
 
 - `Menu-v1.plist` 保存有序菜单项、所属分组、开关和终端偏好。内置项使用固定 ID，自定义项使用 UUID。扩展用 NSMenuItem.tag 映射持久 ID，分发不依赖名称。文件名保持兼容，schemaVersion 标记配置格式。
-- 读取 v1、v2 配置及历史备份时补入 `newFolder` 命令，保留原有顺序和开关。正常的 v2 配置在首次编辑前保持原样，首次写入 v3 时将原件保存在 `Preserved/`。旧版应用无法直接读取 v3 配置。
+- 读取 v1、v2 配置及历史备份时补入 `newFolder`，读取 v1 至 v3 时补入压缩菜单，保留原有顺序和开关。正常的 v2、v3 配置在首次编辑前保持原样，首次写入 v4 时将原件保存在 `Preserved/`。旧版应用无法直接读取 v4 配置。
 - `Template-<UUID>` 保存模板字节。先写新副本，再原子替换配置，历史记录引用独立的 Vault 副本。最后一个引用消失后，Retired 记录清理起点，至少 24 小时后才回收。
 - 扩展在打开菜单时读取配置，仅在执行模板命令时读取内容。应用按 Bundle ID 解析，找不到时不显示。
+
+### 5.5 压缩与解压
+
+菜单显示只用选择场景与文件名后缀，扩展不链接压缩引擎。点击命令后，扩展将所选文件名和父目录书签写入用户共享目录下的 `ArchiveRequests/`。唤起链接仅携带随机编号，主程序读取后删除请求并检查时效。目录授权不足时通过系统选择器确认。密码只在主程序输入，使用匿名管道送给 7zz。
+
+`ArchiveModel` 管理单个后台任务。每次任务使用独立的 `ArchiveEngine` 和同卷临时目录，先校验清单再解压，按编号排他重命名，失败或取消时清理。沙盒会自动加隔离标记，已有标记不可覆盖。压缩、解压、TAR 中间文件读写均在访达扩展外执行。
+
+构建使用 `Scripts/embed-7zip.sh` 校验官方 ARM64 包和签名，授权声明为沙盒继承。仅在有沙盒宿主时运行这个辅助程序。命令行测试使用同一份发行包中的原始可执行文件，安装后还需在访达验证目录授权和解压写入。
 
 ## 6. App Bundle 结构
 
@@ -240,8 +248,9 @@ MacRight+.app/
     ├── Info.plist                          # App 元数据
     ├── PkgInfo                            # 包类型标识 "APPL????"
     ├── MacOS/
-    │   └── MacRight                       # 宿主 App 可执行文件
-    ├── Resources/                         # (预留，当前为空)
+    │   ├── MacRight                       # 宿主 App 可执行文件
+    │   └── 7zz                            # 压缩引擎
+    ├── Resources/                         # 图标和 7-Zip 许可文件
     └── PlugIns/
         └── FinderSyncExtension.appex/     # Finder Sync 扩展
             └── Contents/

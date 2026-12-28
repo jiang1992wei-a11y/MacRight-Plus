@@ -14,6 +14,17 @@ enum TerminalApp: String, Codable, CaseIterable, Identifiable {
 struct MenuEntry: Identifiable, Codable, Equatable {
     enum Kind: String, Codable { case command, group, template, application }
     static let newFolder = MenuEntry(id: "newFolder", title: "新建同级文件夹")
+    private static let archiveCommands: [(ArchiveAction, String)] = [
+        (.extract, "解压到同名文件夹"), (.here, "解压到当前位置"), (.unpack, "解压选项…"),
+        (.zip, "快速压缩为 ZIP"), (.pack, "压缩选项…"), (.encrypt, "加密压缩…")
+    ]
+    static let archiveEntries = [MenuEntry(id: "archives", kind: .group, title: "压缩与解压")]
+        + archiveCommands.map { MenuEntry(id: "archive." + $0.0.rawValue, title: $0.1, parent: "archives") }
+    private static let archiveActions: [String: ArchiveAction] = Dictionary(
+        uniqueKeysWithValues: archiveCommands.map { ("archive." + $0.0.rawValue, $0.0) }
+    )
+
+    var archiveAction: ArchiveAction? { kind == .command ? Self.archiveActions[id] : nil }
 
     var id = UUID().uuidString
     var kind: Kind = .command
@@ -41,6 +52,11 @@ struct MenuEntry: Identifiable, Codable, Equatable {
             switch id {
             case "copy": return "doc.on.doc"
             case "newFolder": return "folder.badge.plus"
+            case "archive.extract": return "folder"
+            case "archive.here": return "arrow.down.to.line"
+            case "archive.unpack", "archive.pack": return "slider.horizontal.3"
+            case "archive.zip": return "archivebox"
+            case "archive.encrypt": return "lock"
             case "terminal", "cmux", "sh": return "terminal"
             case "vscode", "idea": return "chevron.left.forwardslash.chevron.right"
             case "xlsx": return "tablecells"
@@ -61,7 +77,7 @@ struct MenuEntry: Identifiable, Codable, Equatable {
 }
 
 struct Configuration: Codable, Equatable {
-    static let version = 3
+    static let version = 4
     var schemaVersion = version
     var automaticBackup = true
     var backupLimit = 10
@@ -84,6 +100,7 @@ struct Configuration: Codable, Equatable {
         MenuEntry(id: "json", title: "新建 JSON 文件", parent: "files"),
         MenuEntry(id: "yaml", title: "新建 YAML 文件", parent: "files"),
         MenuEntry(id: "custom", title: "新建自定义文件…", parent: "files"),
+    ] + MenuEntry.archiveEntries + [
         MenuEntry(id: "tools", kind: .group, title: "打开方式"),
         MenuEntry(id: "vscode", title: "使用 VS Code 打开", parent: "tools"),
         MenuEntry(id: "idea", title: "使用 IntelliJ IDEA 打开", parent: "tools"),
@@ -153,7 +170,7 @@ struct Configuration: Codable, Equatable {
         for item in entries {
             guard !item.id.isEmpty, (item.kind == .template || item.attachment == nil),
                   (item.kind == .command || !commands.contains(item.id)),
-                  (!["tools", "files"].contains(item.id) || item.kind == .group) else {
+                  (!["tools", "files", "archives"].contains(item.id) || item.kind == .group) else {
                 throw SettingsError("菜单类型与标识不匹配。")
             }
             if let icon = item.iconPNG, icon.count > 65536 || !icon.starts(with: [137,80,78,71,13,10,26,10]) {
@@ -270,6 +287,22 @@ extension Configuration {
             }
             let copy = config.entries.firstIndex { $0.id == "copy" && $0.parent.isEmpty }
             config.entries.insert(folder, at: copy.map { $0 + 1 } ?? 0)
+        }
+        if version < 4 {
+            // 固定 ID 保持路由稳定。遇到用户已有的同名菜单时只给新增项编号。
+            var names = Set(config.entries.map(\.title))
+            let existing = Set(config.entries.map(\.id))
+            var added = MenuEntry.archiveEntries.filter { !existing.contains($0.id) }
+            for i in added.indices {
+                let name = added[i].title
+                var number = 2
+                while !names.insert(added[i].title).inserted {
+                    added[i].title = "\(name) \(number)"
+                    number += 1
+                }
+            }
+            let tools = config.entries.firstIndex { $0.id == "tools" } ?? config.entries.endIndex
+            config.entries.insert(contentsOf: added, at: tools)
         }
         try config.validate()
         return config

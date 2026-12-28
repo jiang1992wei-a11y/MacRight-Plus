@@ -99,13 +99,15 @@ final class MenuStore: ObservableObject {
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case menu = "右键菜单", templates = "文件模板", apps = "应用管理", general = "通用设置", backups = "配置管理", about = "关于"
+    case menu = "右键菜单", templates = "文件模板", apps = "应用管理", archives = "压缩与解压"
+    case general = "通用设置", backups = "配置管理", about = "关于"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .menu: return "contextualmenu.and.cursorarrow"
         case .templates: return "doc.on.doc"
         case .apps: return "square.grid.2x2"
+        case .archives: return "archivebox"
         case .general: return "gearshape"
         case .backups: return "clock.arrow.circlepath"
         case .about: return "info.circle"
@@ -116,6 +118,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .menu: return "调整顺序、分组、图标和显示条件。"
         case .templates: return "输入常用内容或导入文件，右键即可创建副本。"
         case .apps: return "选择打开文件或目录的应用。未安装的应用会自动隐藏。"
+        case .archives: return "支持 ZIP、7Z 和 TAR 系列，RAR 仅支持解压。原文件保留在原处。"
         case .general: return "更改自动保存，下次打开右键菜单时生效。"
         case .backups: return "备份菜单、应用与模板，或从历史记录恢复。"
         case .about: return ""
@@ -124,6 +127,7 @@ enum Page: String, CaseIterable, Identifiable {
 }
 
 struct ContentView: View {
+    @ObservedObject var archive: ArchiveModel
     @StateObject private var store = MenuStore()
     @Environment(\.scenePhase) private var phase
     @State private var enabled = false
@@ -149,6 +153,7 @@ struct ContentView: View {
                     MenuWorkspace(editing: $editing, preview: $preview)
                         .environmentObject(store).disabled(store.locked)
                 case .backups: BackupView().environmentObject(store)
+                case .archives: ArchiveView(model: archive)
                 case .general: general.disabled(store.locked)
                 case .about: about
                 default:
@@ -171,6 +176,17 @@ struct ContentView: View {
         }
         .onChange(of: store.locked) { if $0 { page = .backups } }
         .onAppear { refreshStatus() }
+        .onOpenURL { url in
+            guard url.scheme == ArchiveRequest.scheme else { return }
+            page = .archives
+            archive.receive(url)
+        }
+        .onChange(of: page) { if $0 != .archives { archive.clearPasswords() } }
+        .onDisappear { archive.clearPasswords() }
+        .alert("压缩与解压", isPresented: Binding(get: { archive.notice != nil },
+                                              set: { if !$0 { archive.notice = nil } })) {
+            Button("好") {}
+        } message: { Text(archive.notice ?? "") }
         .onChange(of: phase) { if $0 == .active { refreshStatus() } }
         .sheet(item: $editing) { item in
             EntryEditor(entry: item).environmentObject(store)
@@ -222,6 +238,7 @@ struct ContentView: View {
                     Image(systemName: tab.symbol).font(.system(size: 15)).frame(width: 20)
                     Text(tab.rawValue).fontWeight(page == tab ? .semibold : .regular)
                     Spacer()
+                    if tab == .archives && archive.busy { ProgressView().controlSize(.small) }
                 }
                 .padding(.horizontal, 11).frame(height: 36)
                 .foregroundStyle(page == tab ? Color.accentColor : .primary)
@@ -304,6 +321,11 @@ struct ContentView: View {
             Text("为访达定制右键菜单").font(.title3)
             Text("菜单和模板仅保存在这台 Mac 上。关闭主窗口后，仍可使用扩展。")
                 .foregroundStyle(.secondary)
+            Button("7-Zip 与开源许可") {
+                if let folder = Bundle.main.resourceURL?.appendingPathComponent("7-Zip") {
+                    NSWorkspace.shared.open(folder)
+                }
+            }.buttonStyle(.link)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

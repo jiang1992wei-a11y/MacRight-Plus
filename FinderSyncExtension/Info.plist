@@ -18,6 +18,8 @@
     <string>$(MARKETING_VERSION)</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>在你选择的外置磁盘位置新建文件与文件夹，或处理所选压缩包。</string>
     <key>NSExtension</key>
     <dict>
         <key>NSExtensionAttributes</key>

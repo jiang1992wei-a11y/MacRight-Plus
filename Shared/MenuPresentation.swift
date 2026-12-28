@@ -22,10 +22,15 @@ struct MenuContext {
     var filenames: [String] = []
     private(set) var siblingDirectory: URL?
     private(set) var isPreview = true
+    private(set) var singleArchive = false
 
-    init(scene: MenuScene, filenames: [String] = []) {
+    init(scene: MenuScene, filenames: [String] = [], file: URL? = nil) {
         self.scene = scene
         self.filenames = filenames
+        // 真实菜单与预览共用一次后缀判断，菜单阶段不打开压缩包或启动引擎。
+        if scene == .file, let name = filenames.first {
+            singleArchive = ArchiveRequest.isArchive(file ?? URL(fileURLWithPath: "/" + name, isDirectory: false))
+        }
     }
 
     init(selection: [URL]) {
@@ -39,7 +44,7 @@ struct MenuContext {
         if selection.count == 1 { kind = files.isEmpty ? .folder : .file }
         else if files.isEmpty { kind = .folders }
         else { kind = files.count == selection.count ? .files : .mixed }
-        self.init(scene: kind, filenames: files.map(\.lastPathComponent))
+        self.init(scene: kind, filenames: files.map(\.lastPathComponent), file: first)
         isPreview = false
         // 只按所选条目的直接父目录判断，不跟随符号链接，也不把卷本身当作普通文件夹。
         let parent = first.deletingLastPathComponent()
@@ -60,7 +65,13 @@ struct MenuContext {
 
 extension MenuEntry {
     var supportedScenes: [MenuScene] {
-        if id == "newFolder" { return MenuScene.allCases.filter { $0 != .background } }
+        if let action = archiveAction {
+            switch action {
+            case .extract, .here, .unpack: return [.file]
+            case .zip, .pack, .encrypt: return [.file, .folder, .files, .folders, .mixed]
+            }
+        }
+        if id == "newFolder" || id == "archives" { return [.file, .folder, .files, .folders, .mixed] }
         if id == "copy" || kind == .group || kind == .application || id == "vscode" || id == "idea" {
             return MenuScene.allCases
         }
@@ -69,7 +80,10 @@ extension MenuEntry {
 
     var scenes: Set<MenuScene> {
         if let visibleIn { return Set(visibleIn).intersection(supportedScenes) }
-        return id == "copy" || id == "newFolder" || kind == .group ? Set(supportedScenes) : [.background, .file, .folder]
+        if id == "copy" || id == "newFolder" || kind == .group || archiveAction != nil {
+            return Set(supportedScenes)
+        }
+        return [.background, .file, .folder]
     }
 
     static func suffixes(_ text: String) -> [String] {
@@ -80,6 +94,16 @@ extension MenuEntry {
     func matches(_ context: MenuContext) -> Bool {
         guard enabled, scenes.contains(context.scene) else { return false }
         if id == "newFolder" && !context.isPreview && context.siblingDirectory == nil { return false }
+        if let action = archiveAction {
+            guard context.isPreview || context.siblingDirectory != nil else { return false }
+            switch action {
+            case .extract, .here, .unpack:
+                guard context.singleArchive else { return false }
+            case .zip, .encrypt:
+                guard !context.singleArchive else { return false }
+            case .pack: break
+            }
+        }
         guard context.scene.includesFiles, let extensions, !extensions.isEmpty else { return true }
         return !context.filenames.isEmpty && context.filenames.allSatisfy { filename in
             let lower = filename.lowercased()

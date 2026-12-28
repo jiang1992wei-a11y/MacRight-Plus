@@ -73,7 +73,7 @@ class FinderSync: FIFinderSync {
         }
     }
 
-    private let copies = DispatchQueue(label: "com.macright.templateCopies", qos: .userInitiated)
+    private let writes = DispatchQueue(label: "com.macright.fileWrites", qos: .userInitiated, attributes: .concurrent)
 
     override func menu(for menuKind: FIMenuKind) -> NSMenu {
         let request = ProcessInfo.processInfo.systemUptime
@@ -110,16 +110,20 @@ class FinderSync: FIFinderSync {
             return
         }
         if entry.id == "copy" { copyPaths(urls); return }
+        if let action = entry.archiveAction {
+            writes.async {
+                do { try ArchiveRequest.send(action: action, urls: urls) }
+                catch { Self.reportFailure("无法启动压缩与解压", message: error.localizedDescription) }
+            }
+            return
+        }
         if entry.id == "newFolder" {
             guard let directory = context.siblingDirectory else {
                 Self.reportFailure("无法新建文件夹", message: "请在同一目录中选择文件或文件夹。")
                 return
             }
-            do {
-                let folder = try FileCreator.createFolder(in: directory)
-                if config.selectNewFile { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
-            } catch {
-                Self.reportFailure("新建文件夹失败", message: error.localizedDescription)
+            create(in: directory, select: config.selectNewFile) {
+                try FileCreator.createFolder(in: directory)
             }
             return
         }
@@ -147,30 +151,33 @@ class FinderSync: FIFinderSync {
             case "cmux": CmuxLauncher.open(at: dir)
             case "custom": promptForFile(in: dir, select: config.selectNewFile)
             default:
-                let file: URL
-                if let id = entry.attachment {
-                    let select = config.selectNewFile
-                    let access = dir.startAccessingSecurityScopedResource()
-                    copies.async {
-                        defer { if access { dir.stopAccessingSecurityScopedResource() } }
-                        do {
-                            let source = try Preferences.shared.attachment(id)
-                            let created = try FileCreator.copyTemplate(entry, source: source, in: dir)
-                            if select { DispatchQueue.main.async { NSWorkspace.shared.activateFileViewerSelecting([created]) } }
-                        } catch {
-                            Self.reportFailure("创建模板文件失败", message: error.localizedDescription)
-                        }
+                create(in: dir, select: config.selectNewFile) {
+                    if let id = entry.attachment {
+                        let source = try Preferences.shared.attachment(id)
+                        return try FileCreator.copyTemplate(entry, source: source, in: dir)
                     }
-                    return
-                } else if let type = FileType(rawValue: entry.id) {
-                    file = try FileCreator.createFile(type: type, in: dir)
-                } else {
-                    throw SettingsError("未找到菜单对应的操作。")
+                    guard let type = FileType(rawValue: entry.id) else {
+                        throw SettingsError("未找到菜单对应的操作。")
+                    }
+                    return try FileCreator.createFile(type: type, in: dir)
                 }
-                if config.selectNewFile { NSWorkspace.shared.activateFileViewerSelecting([file]) }
             }
         } catch {
             Self.reportFailure("操作失败", message: error.localizedDescription)
+        }
+    }
+
+    // Finder 通过串行连接分发菜单请求。等待可移除宗卷授权时，不能卡住下一次右键。
+    private func create(in directory: URL, select: Bool, operation: @escaping () throws -> URL) {
+        let access = directory.startAccessingSecurityScopedResource()
+        writes.async {
+            defer { if access { directory.stopAccessingSecurityScopedResource() } }
+            do {
+                let result = try operation()
+                if select { DispatchQueue.main.async { NSWorkspace.shared.activateFileViewerSelecting([result]) } }
+            } catch {
+                Self.reportFailure("新建失败", message: error.localizedDescription)
+            }
         }
     }
 
@@ -204,11 +211,9 @@ class FinderSync: FIFinderSync {
             NSRunningApplication.current.activate(options: [.activateIgnoringOtherApps])
             window.makeKeyAndOrderFront(nil)
             guard prompt.runModal() == .alertFirstButtonReturn else { return }
-            do {
-                let file = try FileCreator.createFile(named: field.stringValue, in: directory)
-                if select { NSWorkspace.shared.activateFileViewerSelecting([file]) }
-            } catch {
-                Self.reportFailure("新建文件失败", message: error.localizedDescription)
+            let filename = field.stringValue
+            self.create(in: directory, select: select) {
+                try FileCreator.createFile(named: filename, in: directory)
             }
         }
     }
