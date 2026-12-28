@@ -48,6 +48,14 @@ Double-clicking an archive extracts to a matching folder by default. You can als
 
 TAR.GZ, TAR.BZ2 and TAR.XZ share system file types with GZ, BZ2 and XZ respectively. MacRight+ handles both TAR archives and single compressed files. Use the context menu or file picker for the first part of a split archive. The app does not claim the generic `.001` extension.
 
+## Large files and recovery
+
+MacRight+ checks free space on the volumes used by a task. Compression estimates are advisory when the output size is unknown. Password retries reuse a verified, unchanged archive copy within the same task. The task center keeps the last 100 completed, failed or cancelled jobs. Retrying a job reveals only the new results.
+
+In Archive Preferences, add or remove individual folder grants and review interrupted tasks. The app reclaims registered work in its private temporary directory at startup. Cleanup elsewhere requires confirmation and checks the directory identity and active lock.
+
+When installing or rolling back with `build.sh` while version 1.5.1 is running, you can wait for ongoing tasks, cancel the upgrade or cancel the tasks and upgrade. Resume paused jobs and provide pending passwords in the task center. For manual upgrades, finish your tasks and quit the app first.
+
 ## Disk images
 
 Create a compressed read-only, uncompressed read-only or read/write DMG. Read/write images include about 64 MiB of extra space. ISO images use ISO 9660 and Joliet and are read-only without encryption.

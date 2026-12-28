@@ -9,9 +9,25 @@ PLUGIN=Contents/PlugIns/FinderSyncExtension.appex
 ID=com.macright.app.FinderSyncExtension
 PENDING="$STATE/pending"
 PREVIOUS="$STATE/previous"
+INSTALL_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/prepare-install.swift"
 
-stop_macright() {
-  pkill -f '^/Applications/MacRight[+]?[.]app/Contents/MacOS/MacRight( |$)' || true
+host_running() {
+  local app="${1//+/[+]}"
+  pgrep -f "^${app}/Contents/MacOS/MacRight( |$)" >/dev/null
+}
+
+prepare_host() {
+  local app=$1
+  if host_running "$app"; then
+    xcrun swift -sdk "${MACRIGHT_INSTALL_SDK:-$(xcrun --sdk macosx --show-sdk-path)}" "$INSTALL_HELPER" "$app" || return 1
+    if host_running "$app"; then
+      echo "MacRight+ 仍在运行，已停止安装。" >&2
+      return 1
+    fi
+  fi
+}
+
+stop_extension() {
   pkill -f '^/Applications/MacRight[+]?[.]app/Contents/PlugIns/FinderSyncExtension[.]appex/Contents/MacOS/FinderSyncExtension( |$)' || true
 }
 
@@ -61,8 +77,8 @@ recover() {
     fi
   elif [[ -d "$PENDING/old" ]]; then
     echo "==> Restoring interrupted installation..."
-    if [[ -d "$DEST" ]]; then detach_extension; fi
-    stop_macright
+    if [[ -d "$DEST" ]]; then prepare_host "$DEST" || return 1; detach_extension; fi
+    stop_extension
     if [[ -d "$DEST" ]]; then mv "$DEST" "$PENDING/failed"; fi
     mv "$PENDING/old" "$DEST"
     activate
@@ -70,7 +86,8 @@ recover() {
     # 在旧版被移动之前中断，仍须恢复其注册状态。
     activate
   elif [[ -f "$PENDING/first" && ! -d "$PENDING/new.app" && -d "$DEST" ]]; then
-    stop_macright
+    prepare_host "$DEST" || return 1
+    stop_extension
     pluginkit -r "$DEST/$PLUGIN" 2>/dev/null || true
     mv "$DEST" "$PENDING/failed"
   fi
@@ -99,12 +116,14 @@ install_main() {
   trap 'exit 1' HUP INT TERM
   ditto "$source" "$PENDING/new.app"
   verify_bundle "$PENDING/new.app"
+  if [[ -d "$DEST" ]]; then prepare_host "$DEST" || return 1; fi
   if [[ "$source" != "$PREVIOUS" ]]; then pluginkit -r "$source/$PLUGIN" 2>/dev/null || true; fi
   # 仅迁移本项目旧版，避免同一个 Finder 扩展被两个应用同时注册。
   if [[ ! -e "$DEST" && -d "$LEGACY" && ! -L "$LEGACY" ]]; then
     [[ "$(plutil -extract CFBundleIdentifier raw "$LEGACY/Contents/Info.plist")" == com.macright.app ]]
     verify_bundle "$LEGACY"
-    stop_macright
+    prepare_host "$LEGACY" || return 1
+    stop_extension
     pluginkit -r "$LEGACY/$PLUGIN" 2>/dev/null || true
     touch "$PENDING/legacy"
     mv "$LEGACY" "$DEST"
@@ -117,7 +136,9 @@ install_main() {
       touch "$PENDING/same-version"
     fi
     detach_extension
-    stop_macright
+    stop_extension
+    # 防止确认后又被双击唤起。如有新进程，由退出陷阱恢复原有注册。
+    if host_running "$DEST"; then echo "MacRight+ 已重新启动，安装已取消。" >&2; return 1; fi
     mv "$DEST" "$PENDING/old"
   else
     touch "$PENDING/first"

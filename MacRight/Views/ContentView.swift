@@ -201,6 +201,7 @@ struct ContentView: View {
             if enabled && page == .archivePreferences { archive.requestNotifications() }
         }
         .onChange(of: archive.submitted) { _ in page = .tasks }
+        .onReceive(archive.queue.$upgrading.removeDuplicates()) { if $0 { page = .tasks } }
         .onOpenURL { url in
             if url.scheme == ArchiveRequest.scheme {
                 // 保留访达扩展的单次交接校验，右键命令不等待双击合并窗口。

@@ -162,8 +162,10 @@ struct ArchiveQueueTests {
 
     static func testOpenFiles(tool: URL, file: URL, dest: URL) async throws {
         let fm = FileManager.default
-        let queue = ArchiveQueue(executable: tool) { _ in }
-        let model = ArchiveModel(queue: queue, browser: ArchiveBrowser(executable: tool))
+        var reveals = [[URL]]()
+        let grants = ArchiveFolderGrants(defaults: nil)
+        let queue = ArchiveQueue(executable: tool, grants: grants) { reveals.append($0) }
+        let model = ArchiveModel(queue: queue, browser: ArchiveBrowser(executable: tool), grants: grants)
         let first = dest.appendingPathComponent("原目录", isDirectory: true)
         let second = dest.appendingPathComponent("另一处", isDirectory: true)
         for url in [first, second] { try fm.createDirectory(at: url, withIntermediateDirectories: false) }
@@ -193,6 +195,7 @@ struct ArchiveQueueTests {
         precondition(queue.tasks.count == 2 && queue.tasks.allSatisfy { $0.phase == .finished })
         let outputs = Set(queue.tasks.flatMap(\.results).map(\.path))
         precondition(outputs == [first.appendingPathComponent("压缩.文档").path, second.appendingPathComponent("副本").path])
+        precondition(reveals == [queue.tasks.flatMap(\.results)] && queue.tasks.allSatisfy { $0.batchCount == 2 })
         queue.clearCompleted()
         prefs.here = false
         prefs.location = "choose"
@@ -238,7 +241,18 @@ struct ArchiveQueueTests {
         print("PASS: reject non-files, links, URL parameters and mixed images, support single streams and image routing")
 
         // 使用独立的内存存储，避免读写主程序已记住的目录。
-        let grants = ArchiveFolderGrants(defaults: nil)
+        try grants.add(first)
+        try grants.add(second)
+        precondition(grants.paths == [second.path, first.path])
+        grants.remove(first.path)
+        precondition(grants.paths == [second.path] && grants.resolve(first) == nil)
+        grants.clear()
+        for invalid in [link, archive, URL(fileURLWithPath: "/"), URL(fileURLWithPath: "/Volumes")] {
+            do {
+                try grants.add(invalid)
+                preconditionFailure("记住了无效目录")
+            } catch is SettingsError {}
+        }
         do {
             try grants.remember(first, for: second)
             preconditionFailure("禁止为不同目录保留授权")
@@ -248,16 +262,112 @@ struct ArchiveQueueTests {
         try grants.remember(first, for: first)
         precondition(grants.count == 1 && grants.resolve(first)?.url.standardizedFileURL.path == first.standardizedFileURL.path)
         precondition(grants.resolve(folder) == nil && grants.resolve(dest) == nil)
+        let oldDirectory = grants.resolve(first)!
+        precondition(oldDirectory.matches(first) && !oldDirectory.matches(folder) && !oldDirectory.matches(dest))
         try fm.moveItem(at: first, to: dest.appendingPathComponent("已更名"))
         try fm.createDirectory(at: first, withIntermediateDirectories: false)
-        precondition(grants.resolve(first) == nil && grants.count == 0)
+        precondition(!oldDirectory.matches(first) && grants.resolve(first) == nil && grants.count == 0)
         try grants.remember(second, for: second)
         grants.clear()
         precondition(grants.count == 0 && grants.resolve(second) == nil)
         print("PASS: exact-directory bookmark grants, stale directory replacement and explicit clearing")
+
+        var change: (() -> Void)?
+        var prompts = 0
+        let picker = ArchiveModel(queue: queue, grants: grants) { folder, source, remember in
+            prompts += 1
+            precondition(!source && !remember)
+            change?()
+            return (folder, false)
+        }
+        picker.configure(prefs)
+        change = { [weak picker] in picker?.setInputs([archive]) }
+        picker.openFiles([other], mode: .folder)
+        precondition(prompts == 1 && queue.tasks.isEmpty && picker.inputs == [archive])
+        let declined = ArchiveModel(queue: queue, grants: grants) { _, _, _ in nil }
+        declined.configure(prefs)
+        declined.openFiles([other], mode: .folder)
+        precondition(queue.tasks.isEmpty && declined.inputs == [other])
+        print("PASS: stale picker result and cancellation cannot submit jobs or remember a different folder")
+    }
+
+    static func testBatchLifetime(tool: URL, secure: URL, plain: URL, dest: URL) async throws {
+        let grants = ArchiveFolderGrants(defaults: nil)
+        var shown = [[URL]]()
+        let queue = ArchiveQueue(executable: tool, grants: grants) { shown.append($0) }
+        var prefs = ArchivePreferences()
+        prefs.limit = 1
+        queue.configure(prefs)
+        func extract(_ file: URL) -> ArchiveJob {
+            ArchiveJob(inputs: [file], destination: dest, format: .zip, level: .normal,
+                       name: "生命周期", hideNames: false, extracting: true, here: false)
+        }
+        var lease: ArchiveDirectoryAccess? = ArchiveDirectoryAccess(dest)
+        let released = { [weak lease] in lease == nil }
+        try queue.enqueue([extract(plain), extract(secure)], access: lease)
+        lease = nil
+        try await waitFor("同批次等待密码") { queue.tasks.map(\.phase) == [.finished, .password] }
+        precondition(!released() && shown.isEmpty)
+        let firstResults = queue.tasks[0].results
+        queue.clearCompleted()
+        precondition(queue.tasks.count == 1 && queue.activeCount == 1)
+        let id = queue.tasks[0].id
+        queue.setUpgrading(true)
+        do {
+            try queue.enqueue([extract(plain)])
+            preconditionFailure("升级期间仍可提交新任务")
+        } catch is SettingsError {}
+        queue.unlock(id, password: "第一组", reuse: false)
+        try await waitFor("升级等待期间完成批次") { queue.activeCount == 0 }
+        precondition(released() && queue.tasks[0].phase == .finished)
+        precondition(shown == [firstResults + queue.tasks[0].results])
+        queue.setUpgrading(false)
+        queue.clearCompleted()
+
+        try queue.enqueue([extract(secure)])
+        try await waitFor("取消等待密码的任务") { queue.tasks.first?.phase == .password }
+        let waiting = queue.tasks[0].id
+        queue.cancel(waiting)
+        precondition(queue.activeCount == 0 && queue.tasks.first?.phase == .cancelled)
+        try await waitFor("取消后清理快照") {
+            let files = try? FileManager.default.contentsOfDirectory(atPath: dest.path)
+            return files?.contains { $0.hasPrefix(".MacRight-") } == false
+        }
+        queue.setUpgrading(true)
+        queue.retry(waiting)
+        precondition(queue.tasks[0].phase == .cancelled)
+        queue.setUpgrading(false)
+        queue.retry(waiting)
+        precondition(queue.tasks[0].phase == .password)
+        queue.unlock(waiting, password: "第一组", reuse: false)
+        try await waitFor("重新输入密码重试") { queue.activeCount == 0 }
+        precondition(shown.count == 2 && shown[1] == queue.tasks[0].results)
+        queue.clearCompleted()
+        print("PASS: complete batch after clearing history, release access, cancel snapshot, upgrade lock and password-safe retry")
+
+        let limit = ArchiveQueue.historyLimit
+        try queue.enqueue(Array(repeating: extract(secure), count: limit + 4))
+        let running = queue.tasks[0].id
+        queue.pause(running)
+        for id in queue.tasks.dropFirst().map(\.id) { queue.cancel(id) }
+        precondition(queue.tasks.count == limit + 1 && queue.tasks.first?.phase == .paused && queue.activeCount == 1)
+        queue.cancel(running)
+        try await waitFor("历史裁剪") { queue.activeCount == 0 }
+        precondition(queue.tasks.count == limit && queue.tasks.first?.id == running && queue.tasks.allSatisfy(\.phase.terminal))
+        queue.clearCompleted()
+        precondition(queue.tasks.isEmpty)
+        print("PASS: terminal history bounded without pruning live or paused work")
     }
 
     static func main() async throws {
+        var meter = ArchiveCopyMeter()
+        let initial = meter.update(1024, total: 4096, activeTime: 10)
+        let half = meter.update(2048, total: 4096, activeTime: 11)
+        let done = meter.update(4096, total: 4096, activeTime: 13)
+        precondition(initial.fraction == 0.25 && !initial.text.contains("/秒"))
+        precondition(half.fraction == 0.5 && half.text.contains("/秒"))
+        precondition(done.fraction == nil && done.text.contains("复制完成"))
+        print("PASS: copy phase has separate progress and active throughput, resets before unpacking")
         testCatalog()
         let tool = URL(fileURLWithPath: CommandLine.arguments[1])
         let fm = FileManager.default
@@ -298,6 +408,7 @@ struct ArchiveQueueTests {
         queue.retry(queue.tasks[2].id)
         try await waitFor("取消后重试") { queue.activeCount == 0 }
         precondition(queue.tasks.allSatisfy { $0.phase == .finished })
+        precondition(revealed.count == 2 && revealed[1] == queue.tasks[2].results && queue.tasks[2].batchCount == 1)
         let unpack = queue.tasks.flatMap(\.results)
         queue.clearCompleted()
         precondition(queue.tasks.isEmpty && unpack.allSatisfy { fm.fileExists(atPath: $0.path) })
@@ -355,6 +466,7 @@ struct ArchiveQueueTests {
 
         try await testArchiveModes(tool: tool, files: originals, dest: dest)
         try await testOpenFiles(tool: tool, file: originals[0], dest: dest)
+        try await testBatchLifetime(tool: tool, secure: protected[0], plain: unpack[0], dest: dest)
 
         model.setInputs([originals[0]])
         model.setFormat(.seven)

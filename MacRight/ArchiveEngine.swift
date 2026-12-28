@@ -1,13 +1,92 @@
 import Foundation
 import Darwin
 
+/// 标识单个卷文件的身份和内容版本。修改、替换、增删任一分卷都必须重新制作快照。
+fileprivate struct ArchiveFileVersion: Equatable {
+    let file: URL
+    let size: Int64
+    private let device: dev_t
+    private let inode: ino_t
+    private let modified: time_t
+    private let changed: time_t
+    private let modifiedNS: Int
+    private let changedNS: Int
+
+    init(_ file: URL, directory: Bool = false) throws {
+        var s = stat()
+        guard lstat(file.path, &s) == 0, (s.st_mode & S_IFMT) == (directory ? S_IFDIR : S_IFREG),
+              s.st_size >= 0 else { throw ArchiveEngine.unsafeEntry }
+        self.file = file
+        size = s.st_size
+        device = s.st_dev
+        inode = s.st_ino
+        modified = s.st_mtimespec.tv_sec
+        changed = s.st_ctimespec.tv_sec
+        modifiedNS = s.st_mtimespec.tv_nsec
+        changedNS = s.st_ctimespec.tv_nsec
+    }
+}
+
+/// 仅在同一个队列任务等待重输密码时持有加密源包。解压结果、明文中间文件另行暂存。
+final class ArchiveSnapshotCache: @unchecked Sendable {
+    fileprivate final class Copy {
+        let folder: URL
+        let sources: [ArchiveFileVersion]
+        private let parent: URL
+        private let scoped: Bool
+        private var copies = [ArchiveFileVersion]()
+        private var directory: ArchiveFileVersion?
+
+        init(parent: URL, sources: [ArchiveFileVersion]) throws {
+            self.parent = parent
+            self.sources = sources
+            self.folder = try ArchiveScratch.create(in: parent)
+            self.scoped = parent.startAccessingSecurityScopedResource()
+        }
+
+        func seal(_ files: [URL]) throws {
+            copies = try files.map { try ArchiveFileVersion($0) }
+            directory = try ArchiveFileVersion(folder, directory: true)
+        }
+
+        func matches(_ files: [ArchiveFileVersion], in destination: URL) -> Bool {
+            guard files == sources, parent.path == destination.path, copies.count == files.count,
+                  let directory, directory == (try? ArchiveFileVersion(folder, directory: true)) else { return false }
+            return copies.allSatisfy { $0 == (try? ArchiveFileVersion($0.file)) }
+        }
+
+        deinit {
+            let remove: @Sendable () -> Void = { [folder, parent, scoped] in
+                ArchiveScratch.remove(folder)
+                if scoped { parent.stopAccessingSecurityScopedResource() }
+            }
+            if Thread.isMainThread { DispatchQueue.global(qos: .utility).async(execute: remove) }
+            else { remove() }
+        }
+    }
+
+    private let lock = NSLock()
+    private var saved: Copy?
+
+    fileprivate func take() -> Copy? {
+        lock.withLock { defer { saved = nil }; return saved }
+    }
+
+    fileprivate func store(_ copy: Copy) { lock.withLock { saved = copy } }
+    func clear() { _ = take() }
+}
+
 /// 每个任务一个实例。后台工作、暂停、恢复及取消共享的状态由同一把条件锁保护。
 /// 密码只经匿名管道交给内置引擎。
 final class ArchiveEngine: @unchecked Sendable {
     static let creationPasswordLimit = 99
     static let extractionPasswordLimit = 512
+    var onSpaceWarning: (@Sendable (String) -> Void)?
 
     private let executable: URL
+    private let snapshots: ArchiveSnapshotCache?
+    private let availableSpace: (URL) throws -> UInt64
+    private let clone: (URL, URL) -> Bool
     private let fm = FileManager.default
     private let lock = NSCondition()
     private var stopped = false
@@ -15,7 +94,14 @@ final class ArchiveEngine: @unchecked Sendable {
     private var suspended = false
     private var child: Process?
 
-    init(executable: URL) { self.executable = executable }
+    init(executable: URL, snapshots: ArchiveSnapshotCache? = nil,
+         availableSpace: @escaping (URL) throws -> UInt64 = ArchiveEngine.freeSpace,
+         clone: @escaping (URL, URL) -> Bool = { clonefile($0.path, $1.path, UInt32(CLONE_NOFOLLOW)) == 0 }) {
+        self.executable = executable
+        self.snapshots = snapshots
+        self.availableSpace = availableSpace
+        self.clone = clone
+    }
 
     func pause() {
         lock.withLock {
@@ -42,6 +128,7 @@ final class ArchiveEngine: @unchecked Sendable {
             wake()
             if let child, child.isRunning { child.terminate() }
         }
+        snapshots?.clear()
     }
 
     private func waitUntilReady() throws {
@@ -59,18 +146,21 @@ final class ArchiveEngine: @unchecked Sendable {
         try validatePassword(password)
         let scope = source.startAccessingSecurityScopedResource()
         defer { if scope { source.stopAccessingSecurityScopedResource() } }
-        let work = try staging(in: fm.temporaryDirectory)
-        defer { try? fm.removeItem(at: work) }
-        var input = try prepare(source, in: work, snapshotting: false, onTotalBytes: { _ in })
+        let work = Self.needsTarPayload(source) ? try staging(in: fm.temporaryDirectory) : nil
+        defer { if let work { ArchiveScratch.remove(work) } }
+        var input = try prepare(source, in: work ?? fm.temporaryDirectory, snapshotting: false, onTotalBytes: { _ in })
         let index = try readManifest(&input, password: password, available: .max, collect: true)
         return try index.members()
     }
 
     private func staging(in directory: URL) throws -> URL {
         try checkpoint()
-        let work = directory.appendingPathComponent(".MacRight-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        return work
+        return try ArchiveScratch.create(in: directory)
+    }
+
+    private static func needsTarPayload(_ source: URL) -> Bool {
+        let name = source.lastPathComponent.lowercased()
+        return [".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz", ".tbz2", ".txz"].contains(where: name.hasSuffix)
     }
 
     private func validatePassword(_ password: String?, creating format: ArchiveFormat? = nil) throws {
@@ -90,6 +180,7 @@ final class ArchiveEngine: @unchecked Sendable {
     }
 
     func run(_ job: ArchiveJob, onTotalBytes: (Int64) -> Void = { _ in },
+             onCopyProgress: ((Int64, Int64) -> Void)? = nil,
              progress: @escaping (Double) -> Void) throws -> [URL] {
         try checkpoint()
         let creating = !job.testing && (job.converting || !job.extracting)
@@ -108,11 +199,13 @@ final class ArchiveEngine: @unchecked Sendable {
         defer { scopes.forEach { $0.stopAccessingSecurityScopedResource() } }
         progress(-1)
         // 转换的中间明文留在应用私有临时目录，只有目标压缩包在目标卷暂存和发布。
-        let work = try staging(in: job.testing || job.converting ? fm.temporaryDirectory : job.destination)
-        defer { try? fm.removeItem(at: work) }
+        let readOnly = job.testing && !job.inputs.contains(where: Self.needsTarPayload)
+        let scratch = readOnly ? nil : try staging(in: job.testing || job.converting ? fm.temporaryDirectory : job.destination)
+        defer { if let scratch { ArchiveScratch.remove(scratch) } }
+        let work = scratch ?? fm.temporaryDirectory
         let result: [URL]
         if job.testing || job.extracting || job.converting {
-            result = try extract(job, work, onTotalBytes, progress)
+            result = try extract(job, work, onTotalBytes, onCopyProgress, progress)
         } else {
             result = try create(job, work, onTotalBytes, progress)
         }
@@ -122,7 +215,11 @@ final class ArchiveEngine: @unchecked Sendable {
 
     private func create(_ job: ArchiveJob, _ work: URL, _ onTotalBytes: (Int64) -> Void,
                         _ progress: @escaping (Double) -> Void) throws -> [URL] {
-        let file = try pack(job, work, onTotalBytes, progress)
+        let file: URL
+        do { file = try pack(job, work, onTotalBytes, progress) }
+        catch ArchiveFailure.message where ((try? availableSpace(work)) ?? .max) <= Self.reserve {
+            throw Self.capacityError
+        }
         try checkpoint()
         if job.splitMB != nil { return try publishVolumes(try volumes(base: file), job) }
         return [try publish(file, to: job.destination, name: job.name, suffix: "." + job.format.suffix)]
@@ -230,6 +327,7 @@ final class ArchiveEngine: @unchecked Sendable {
             total += try inspect(url, extracting: false, clean: job.clean, exclude: { exclusions.insert($0) })
         }
         onTotalBytes(total)
+        try checkPackingSpace(job, bytes: UInt64(total), output: work)
         let file = work.appendingPathComponent(job.name + "." + job.format.suffix)
         let tar = work.appendingPathComponent("payload.tar")
         let filter: String?
@@ -311,13 +409,16 @@ final class ArchiveEngine: @unchecked Sendable {
     }
 
     /// 将清单检查与提取绑定到同一份内容。优先使用同卷写时复制，其他卷逐块复制。
-    private func snapshot(_ source: URL, to copy: URL) throws -> Int64 {
+    private func snapshot(_ version: ArchiveFileVersion, to copy: URL,
+                          beforeCopy: () throws -> Void, copied: (Int64) -> Void) throws {
+        let source = version.file
         var s = stat()
-        guard lstat(source.path, &s) == 0, (s.st_mode & S_IFMT) == S_IFREG else { throw Self.unsafeEntry }
-        if clonefile(source.path, copy.path, UInt32(CLONE_NOFOLLOW)) == 0 {
-            guard lstat(copy.path, &s) == 0, (s.st_mode & S_IFMT) == S_IFREG else { throw Self.unsafeEntry }
-            return s.st_size
+        if clone(source, copy) {
+            guard lstat(copy.path, &s) == 0, (s.st_mode & S_IFMT) == S_IFREG, s.st_size == version.size
+            else { throw Self.unsafeEntry }
+            return
         }
+        try beforeCopy()
         let fd = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw ArchiveFailure.message("无法打开压缩包。") }
         let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -326,18 +427,51 @@ final class ArchiveEngine: @unchecked Sendable {
         try Data().write(to: copy, options: .withoutOverwriting)
         let out = try FileHandle(forWritingTo: copy)
         defer { try? out.close() }
+        var count: Int64 = 0
         while let data = try input.read(upToCount: 1024 * 1024), !data.isEmpty {
             try checkpoint()
+            guard data.count <= version.size - count else { throw Self.changedSource }
             try out.write(contentsOf: data)
+            count += Int64(data.count)
+            copied(count)
         }
-        return s.st_size
+        guard count == version.size else { throw Self.changedSource }
+    }
+
+    private static let changedSource = ArchiveFailure.message("复制期间原文件发生变化，请重新选择压缩包。")
+    private static let reserve: UInt64 = 16 * 1024 * 1024
+    private static let expansionLimit: UInt64 = 256 * 1024 * 1024 * 1024
+
+    private static func freeSpace(_ directory: URL) throws -> UInt64 {
+        let space = try FileManager.default.attributesOfFileSystem(forPath: directory.path)[.systemFreeSize] as? NSNumber
+        guard let space else { throw capacityError }
+        return space.uint64Value
+    }
+
+    private func writableBytes(_ directory: URL) throws -> UInt64 {
+        let bytes = try availableSpace(directory)
+        guard bytes > Self.reserve else { throw Self.capacityError }
+        return bytes - Self.reserve
     }
 
     func capacity(_ work: URL) throws -> UInt64 {
-        let space = try fm.attributesOfFileSystem(forPath: work.path)[.systemFreeSize] as? NSNumber
-        let reserve: UInt64 = 16 * 1024 * 1024
-        guard let bytes = space?.uint64Value, bytes > reserve else { throw Self.capacityError }
-        return min(bytes - reserve, 256 * 1024 * 1024 * 1024)
+        min(try writableBytes(work), Self.expansionLimit)
+    }
+
+    /// 未压缩 TAR 与仅存储的输出至少要容纳输入数据。压缩率事先未知，仅提示估计值。
+    private func checkPackingSpace(_ job: ArchiveJob, bytes: UInt64, output: URL, pending: UInt64 = 0,
+                                   beforeCleanup: Bool = false) throws {
+        let available = try writableBytes(output)
+        let intermediate = [.gzip, .bzip2, .xz].contains(job.format) ? bytes : 0
+        let stored = job.format == .tar || (job.format.supportsEncryption && job.level == .store)
+        let required = pending + intermediate + (stored ? bytes : 0)
+        // 转换时过滤 Mac 附加文件可能显著减少重打包数据，过滤前只将展开内容作为硬下限。
+        guard (beforeCleanup ? pending : required) <= available else { throw Self.capacityError }
+        let estimate = pending + intermediate + bytes
+        if estimate > available {
+            let size = ByteCountFormatter.string(fromByteCount: Int64(clamping: estimate), countStyle: .file)
+            onSpaceWarning?("按未压缩大小估算约需 \(size)，剩余空间可能不足。实际占用取决于压缩率。")
+        }
     }
 
     private struct PreparedInput {
@@ -345,31 +479,78 @@ final class ArchiveEngine: @unchecked Sendable {
         let quarantine: Data?
         let fallback: [String]?
         var stream: (file: URL, member: ArchiveMember)?
+        var retryCopy: ArchiveSnapshotCache.Copy?
     }
 
     private func prepare(_ source: URL, in work: URL, snapshotting: Bool,
-                         onTotalBytes: (Int64) -> Void) throws -> PreparedInput {
+                         onTotalBytes: (Int64) -> Void, onCopyProgress: ((Int64, Int64) -> Void)? = nil,
+                         cacheParent: URL? = nil, beforeCopy: () throws -> Void = {}) throws -> PreparedInput {
         try checkpoint()
         let split = source.pathExtension == "001"
         let ext = (split ? source.deletingPathExtension() : source).pathExtension.lowercased()
         guard !split || ext == "7z" || ext == "zip" else { throw Self.incomplete }
         let sources = split ? try volumes(base: source.deletingPathExtension()) : [source]
-        let copy = snapshotting ? work.appendingPathComponent(split ? "source.\(ext).001" : "source") : source
         var total: Int64 = 0
-        var quarantine: Data?
-        for part in sources {
+        let versions = try sources.map { file in
             try checkpoint()
-            if snapshotting {
-                let target = split ? copy.deletingPathExtension().appendingPathExtension(part.pathExtension) : copy
-                total += try snapshot(part, to: target)
-                if quarantine == nil { quarantine = try quarantineData(part) }
-            } else {
-                var s = stat()
-                guard lstat(part.path, &s) == 0, (s.st_mode & S_IFMT) == S_IFREG else { throw Self.unsafeEntry }
-                total += s.st_size
-            }
+            let part = try ArchiveFileVersion(file)
+            guard part.size <= Int64.max - total else { throw Self.capacityError }
+            total += part.size
+            return part
         }
         onTotalBytes(total)
+        try checkpoint()
+        var retryCopy: ArchiveSnapshotCache.Copy?
+        var reused = false
+        if let cacheParent, let snapshots {
+            if let previous = snapshots.take(), previous.matches(versions, in: cacheParent) {
+                retryCopy = previous
+                reused = true
+            } else {
+                retryCopy = try ArchiveSnapshotCache.Copy(parent: cacheParent, sources: versions)
+            }
+        }
+        let directory = retryCopy?.folder ?? work
+        let copy = snapshotting ? directory.appendingPathComponent(split ? "source.\(ext).001" : "source") : source
+        var quarantine: Data?
+        if snapshotting {
+            var completed: Int64 = 0
+            var started = false
+            var lastReport = 0.0
+            var targets = [URL]()
+            for part in versions {
+                try checkpoint()
+                if quarantine == nil { quarantine = try quarantineData(part.file) }
+                if reused { continue }
+                let target = split ? copy.deletingPathExtension().appendingPathExtension(part.file.pathExtension) : copy
+                try snapshot(part, to: target, beforeCopy: {
+                    guard !started else { return }
+                    // 同卷克隆几乎不占新空间。仅当必须真正复制时才预检口令和复制预算。
+                    try beforeCopy()
+                    guard try writableBytes(directory) >= UInt64(total - completed) else { throw Self.capacityError }
+                    started = true
+                    lastReport = ProcessInfo.processInfo.systemUptime
+                    onCopyProgress?(completed, total)
+                    try checkpoint()
+                }, copied: { count in
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - lastReport >= 0.1 && completed + count < total {
+                        onCopyProgress?(completed + count, total)
+                        lastReport = now
+                    }
+                })
+                completed += part.size
+                targets.append(target)
+            }
+            if started { onCopyProgress?(total, total) }
+            try checkpoint()
+            if !reused {
+                for part in versions {
+                    guard try ArchiveFileVersion(part.file) == part else { throw Self.changedSource }
+                }
+                try retryCopy?.seal(targets)
+            }
+        }
         let input = try FileHandle(forReadingFrom: copy)
         defer { try? input.close() }
         let header = try input.read(upToCount: 8) ?? Data()
@@ -398,7 +579,7 @@ final class ArchiveEngine: @unchecked Sendable {
         case "gz", "gzip", "tgz", "bz2", "bz", "tbz2", "tbz", "xz", "txz":
             kind = "tar"
             let filename = source.lastPathComponent
-            let tar = ext.hasPrefix("t") || [".tar.gz", ".tar.bz2", ".tar.xz"].contains(where: filename.lowercased().hasSuffix)
+            let tar = Self.needsTarPayload(source)
             let stem = String(filename.dropLast(ext.count + 1))
             guard tar || Self.validComponent(stem) else { throw Self.unsafeEntry }
             let filter = ext.hasSuffix("gz") || ext == "gzip" ? "gzip" : (ext.hasSuffix("xz") ? "xz" : "bzip2")
@@ -410,7 +591,7 @@ final class ArchiveEngine: @unchecked Sendable {
                 out = try FileHandle(forWritingTo: archive)
             }
             defer { try? out?.close() }
-            let budget = try capacity(work)
+            let budget = out == nil ? Self.expansionLimit : try capacity(work)
             var remaining = budget
             try execute(["x", "-so", "-t" + filter, "--", copy.path], output: { data in
                 guard data.count <= remaining else { throw Self.capacityError }
@@ -424,7 +605,7 @@ final class ArchiveEngine: @unchecked Sendable {
         default: throw ArchiveFailure.message("不支持此文件格式。")
         }
         return PreparedInput(options: flags + ["-t" + kind, "--", archive.path], quarantine: quarantine,
-                             fallback: fallback.map { ["-t" + $0, "--", archive.path] })
+                             fallback: fallback.map { ["-t" + $0, "--", archive.path] }, retryCopy: retryCopy)
     }
 
     private func readManifest(_ input: inout PreparedInput, password: String?, available: UInt64,
@@ -449,15 +630,43 @@ final class ArchiveEngine: @unchecked Sendable {
     }
 
     private func extract(_ job: ArchiveJob, _ work: URL, _ onTotalBytes: (Int64) -> Void,
+                         _ onCopyProgress: ((Int64, Int64) -> Void)?,
                          _ progress: @escaping (Double) -> Void) throws -> [URL] {
         guard job.inputs.count == 1, let source = job.inputs.first else {
             throw ArchiveFailure.message("请一次选择一个压缩包。")
         }
         let password = job.converting ? job.sourcePassword : job.password
-        var input = try prepare(source, in: work, snapshotting: !job.testing, onTotalBytes: onTotalBytes)
         let selection = job.testing || job.converting ? nil : job.selectedPaths
+        let ext = (source.pathExtension == "001" ? source.deletingPathExtension() : source).pathExtension.lowercased()
+        let canEncrypt = ["zip", "7z", "rar"].contains(ext)
+        let keepCopy = canEncrypt && !job.testing && password != nil && snapshots != nil
+        let parent = job.converting ? fm.temporaryDirectory : job.destination
+        var input = try prepare(source, in: work, snapshotting: !job.testing, onTotalBytes: onTotalBytes,
+                                onCopyProgress: onCopyProgress, cacheParent: keepCopy ? parent : nil) {
+            guard canEncrypt, password == nil else { return }
+            // 源文件清单仅用于提前提示密码，不代替快照上的完整检查。
+            var probe = try prepare(source, in: work, snapshotting: false, onTotalBytes: { _ in })
+            let index = try readManifest(&probe, password: nil, available: .max, collect: selection != nil)
+            if index.encrypted {
+                if let selection, try !index.selection(selection, available: .max).encrypted { return }
+                throw ArchiveFailure.password
+            }
+        }
+        do {
+            return try unpack(job, work, &input, password: password, selection: selection, progress: progress)
+        } catch ArchiveFailure.password {
+            try lock.withLock {
+                if stopped { throw ArchiveFailure.cancelled }
+                if let copy = input.retryCopy { snapshots?.store(copy) }
+            }
+            throw ArchiveFailure.password
+        }
+    }
+
+    private func unpack(_ job: ArchiveJob, _ work: URL, _ input: inout PreparedInput, password: String?,
+                        selection: [String]?, progress: @escaping (Double) -> Void) throws -> [URL] {
         // 单文件流已逐块扣减容量，后续仅在同一暂存目录内移动，不再复制内容。
-        let available = input.stream == nil ? try capacity(work) : UInt64.max
+        let available = !job.testing && input.stream == nil ? try capacity(work) : UInt64.max
         let manifest = try readManifest(&input, password: password,
                                         available: job.testing || selection != nil ? .max : available,
                                         collect: selection != nil)
@@ -480,6 +689,13 @@ final class ArchiveEngine: @unchecked Sendable {
             }
             expected = selected.expected
         } else if manifest.encrypted && password == nil { throw ArchiveFailure.password }
+        if job.converting {
+            let expanded = input.stream.map { UInt64($0.member.size) } ?? (available - manifest.available)
+            var from = stat(), to = stat()
+            let sameVolume = stat(work.path, &from) == 0 && stat(job.destination.path, &to) == 0 && from.st_dev == to.st_dev
+            try checkPackingSpace(job, bytes: expanded, output: job.destination,
+                                  pending: sameVolume && input.stream == nil ? expanded : 0, beforeCleanup: job.clean)
+        }
         let output = work.appendingPathComponent("result", isDirectory: true)
         try fm.createDirectory(at: output, withIntermediateDirectories: false)
         let fraction = job.converting ? 0.45 : 0.98
@@ -508,7 +724,7 @@ final class ArchiveEngine: @unchecked Sendable {
                                     name: job.name, password: job.password, hideNames: job.hideNames, extracting: false,
                                     here: false, splitMB: job.splitMB, clean: job.clean)
             let stage = try staging(in: job.destination)
-            defer { try? fm.removeItem(at: stage) }
+            defer { ArchiveScratch.remove(stage) }
             progress(fraction)
             return try create(repack, stage, { _ in }, { progress(fraction + $0 * (1 - fraction)) })
         }

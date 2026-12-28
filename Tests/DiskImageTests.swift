@@ -35,8 +35,11 @@ struct DiskImageTests {
         func create(_ type: String, _ mode: String, _ password: String? = nil,
                     source: [URL]? = nil, name: String? = nil) throws -> URL {
             var last = -1.0
+            var total: Int64?
             let product = try engine.create(inputs: source ?? [folder, another], destination: base, name: name ?? label,
-                                            format: type, mode: mode, password: password) { last = $0 }
+                                            format: type, mode: mode, password: password,
+                                            onTotalBytes: { total = $0 }) { last = $0 }
+            try require(total == Int64(content.count + 3), "logical input bytes")
             try require(last == 1 && product.pathExtension == type.lowercased())
             return product
         }
@@ -69,6 +72,30 @@ struct DiskImageTests {
             mounted.remove(url)
             try require(try engine.mounted()[url.resolvingSymlinksInPath().standardizedFileURL] == nil, "eject")
         }
+
+        func insufficient(_ type: String, _ mode: String, password: String? = nil,
+                          local: DiskImageEngine.Space, target: DiskImageEngine.Space, message: String) throws {
+            let sample = DiskImageEngine { $0 == base ? target : local }
+            let original = try fm.contentsOfDirectory(atPath: base.path).sorted()
+            var started = false
+            do {
+                _ = try sample.create(inputs: [folder], destination: base, name: "不应生成",
+                                      format: type, mode: mode, password: password) { if $0 >= 0 { started = true } }
+                throw ArchiveFailure.message("意外通过空间检查")
+            } catch ArchiveFailure.message(let reason) {
+                try require(reason.contains(message) && !started, reason)
+            }
+            try require(try fm.contentsOfDirectory(atPath: base.path).sorted() == original)
+        }
+        let plenty: DiskImageEngine.Space = (1, 1_000_000_000)
+        let low: DiskImageEngine.Space = (2, 1024)
+        try insufficient("ISO", "readonly", local: plenty, target: low, message: "保存位置")
+        try insufficient("DMG", "compressed", password: "临时", local: low, target: plenty, message: "本机临时目录")
+        try insufficient("DMG", "readonly", password: "临时", local: plenty, target: low, message: "保存位置")
+        // 读写映像扩容后再加密。同盘需同时容纳加密前后的两个映像。
+        let shared: DiskImageEngine.Space = (3, 112 * 1_048_576)
+        try insufficient("DMG", "readwrite", password: "临时", local: shared, target: shared, message: "保存位置")
+        print("PASS: private/target capacity checks, same-device peak and read-write expansion")
 
         let iso = try create("ISO", "readonly")
         try check(iso, password: nil)
@@ -104,10 +131,13 @@ struct DiskImageTests {
         let fake = base.appendingPathComponent("data.dmg")
         try Data(repeating: 0, count: 4096).write(to: fake)
         try fail { try engine.verify(fake, password: nil) }
-        let stopped = DiskImageEngine()
-        try fail {
-            _ = try stopped.create(inputs: [another], destination: base, name: "取消", format: "DMG",
-                                   mode: "compressed", password: nil) { _ in stopped.cancel() }
+        for threshold in [-1.0, 0.0, 0.25] {
+            let stopped = DiskImageEngine()
+            do {
+                _ = try stopped.create(inputs: [another], destination: base, name: "取消", format: "DMG",
+                                       mode: "compressed", password: "临时") { if $0 >= threshold { stopped.cancel() } }
+                throw ArchiveFailure.message("取消后意外生成了映像。")
+            } catch ArchiveFailure.cancelled {}
         }
         try require(try fm.contentsOfDirectory(atPath: base.path).allSatisfy { !$0.hasPrefix(".MacRight-Image-") })
         try require(try Data(contentsOf: file) == content)

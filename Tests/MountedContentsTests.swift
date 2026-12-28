@@ -60,7 +60,11 @@ struct MountedContentsTests {
         }
         var progress = -1.0
         let path = "设计 稿/" + name
-        let single = try engine.extractMounted(job([path])) { p in require(p >= progress); progress = p }[0]
+        var total: Int64?
+        let single = try engine.extractMounted(job([path]), onTotalBytes: { total = $0 }) {
+            p in require(p >= progress); progress = p
+        }[0]
+        require(total == Int64(data.count))
         require(progress == 1 && single.lastPathComponent == "测试 2")
         try require(Data(contentsOf: single.appendingPathComponent(path)) == data)
         try require(fm.contentsOfDirectory(atPath: single.appendingPathComponent("设计 稿").path) == [name])

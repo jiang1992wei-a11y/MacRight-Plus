@@ -142,7 +142,8 @@ extension ArchiveEngine {
         try writer.close()
     }
 
-    func extractMounted(_ job: ArchiveJob, progress: @escaping (Double) -> Void) throws -> [URL] {
+    func extractMounted(_ job: ArchiveJob, onTotalBytes: ((Int64) -> Void)? = nil,
+                        progress: @escaping (Double) -> Void) throws -> [URL] {
         guard let root = job.mountedRoot, let source = job.inputs.first, job.inputs.count == 1,
               source.isFileURL, job.destination.isFileURL, Self.validComponent(job.name), !job.here else {
             throw Self.unsafeEntry
@@ -159,13 +160,18 @@ extension ArchiveEngine {
             let available = try capacity(dest)
             var total: Int64 = 0
             for item in files {
+                try checkpoint()
                 guard item.member.size >= 0, UInt64(item.member.size) <= available - UInt64(total) else { throw Self.capacityError }
                 total += item.member.size
             }
-            let stage = dest.appendingPathComponent(".MacRight-\(UUID().uuidString)", isDirectory: true)
-            guard mkdir(stage.path, 0o700) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            onTotalBytes?(total)
+            try checkpoint()
+            let stage = try ArchiveScratch.create(in: dest)
             var published = false
-            defer { if !published { try? FileManager.default.removeItem(at: stage) } }
+            defer {
+                if published { ArchiveScratch.forget(stage) }
+                else { ArchiveScratch.remove(stage) }
+            }
             let output = open(stage.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard output >= 0 else { throw Self.unsafeEntry }
             defer { close(output) }

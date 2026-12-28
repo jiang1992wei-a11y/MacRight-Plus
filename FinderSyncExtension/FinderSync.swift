@@ -79,7 +79,9 @@ class FinderSync: FIFinderSync {
         let request = ProcessInfo.processInfo.systemUptime
         let onItems = menuKind == .contextualMenuForItems
         let selection = onItems ? FIFinderSyncController.default().selectedItemURLs() ?? [] : []
+        let selected = ProcessInfo.processInfo.systemUptime
         let context = MenuContext(selection: selection)
+        let classified = ProcessInfo.processInfo.systemUptime
         let selector = onItems ? #selector(runSelection(_:)) : #selector(runContainer(_:))
         let menu = cache.menu(context, action: selector)
         let elapsed = (ProcessInfo.processInfo.systemUptime - request) * 1000
@@ -88,7 +90,10 @@ class FinderSync: FIFinderSync {
             let ready = cache.ready
             let first = firstMenu
             let count = menu.numberOfItems
-            Self.logger.notice("menu first=\(first, privacy: .public) ready=\(ready, privacy: .public) age_ms=\(age, privacy: .public) build_ms=\(elapsed, privacy: .public) items=\(count, privacy: .public)")
+            let selectionMS = (selected - request) * 1000
+            let contextMS = (classified - selected) * 1000
+            let renderMS = elapsed - selectionMS - contextMS
+            Self.logger.notice("menu first=\(first, privacy: .public) ready=\(ready, privacy: .public) age_ms=\(age, privacy: .public) build_ms=\(elapsed, privacy: .public) items=\(count, privacy: .public) selected=\(selection.count, privacy: .public) select_ms=\(selectionMS, privacy: .public) context_ms=\(contextMS, privacy: .public) render_ms=\(renderMS, privacy: .public)")
             firstMenu = false
         }
         return menu
@@ -133,7 +138,11 @@ class FinderSync: FIFinderSync {
                 return
             }
             var seen = Set<URL>()
-            let targets = urls.map { entry.useDirectory && !MenuContext.isFolder($0) ? $0.deletingLastPathComponent() : $0 }
+            let targets = urls.enumerated().map { index, url in
+                guard entry.useDirectory else { return url }
+                let folder = onItems ? context.folderIndices.contains(index) : MenuContext.isFolder(url)
+                return folder ? url : url.deletingLastPathComponent()
+            }
                 .filter { seen.insert($0).inserted }
             TerminalLauncher.open(targets, with: application, name: entry.title)
             return

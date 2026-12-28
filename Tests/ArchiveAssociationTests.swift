@@ -70,7 +70,7 @@ struct ArchiveAssociationTests {
         precondition(second.previous[zip.id] == external)
         fake.rejected = zip
         await second.apply([zip], associate: false)
-        precondition(!second.failures.isEmpty && fake.current(zip) == mine && second.previous[zip.id] == external)
+        precondition(second.result.contains("已停止") && fake.current(zip) == mine && second.previous[zip.id] == external)
         fake.rejected = nil
         await second.apply([zip], associate: false)
         precondition(second.failures.isEmpty && fake.current(zip) == external)
@@ -80,7 +80,20 @@ struct ArchiveAssociationTests {
         fake.rejected = nil
         fake.ignored = zip
         await second.apply([zip], associate: true)
-        precondition(second.failures.count == 1 && !second.handles(zip) && second.previous[zip.id] == nil)
+        precondition(second.pending[zip.id] == true && !second.handles(zip) && second.previous[zip.id] == external)
+        let delayed = instance()
+        fake.handlers[zip.id] = nil
+        delayed.refresh()
+        precondition(delayed.pending[zip.id] == true && delayed.previous[zip.id] == external)
+        fake.handlers[zip.id] = mine
+        delayed.refresh()
+        precondition(delayed.restorable == [zip] && delayed.pending.isEmpty)
+        await delayed.apply([zip], associate: false)
+        precondition(delayed.pending[zip.id] == false && delayed.previous[zip.id] == external)
+        fake.handlers[zip.id] = external
+        delayed.refresh()
+        precondition(delayed.pending.isEmpty && delayed.previous[zip.id] == nil)
+        print("PASS: delayed association and restore, transient nil and relaunch retain previous app")
         print("PASS: per-type restore across launches, unchanged images, external overrides, cancelled and unconfirmed handler changes")
     }
 }

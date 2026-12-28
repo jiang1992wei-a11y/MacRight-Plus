@@ -15,11 +15,10 @@ extension ArchiveOpenMode {
 @MainActor
 struct ArchiveOpeningView: View {
     @ObservedObject private var associations = ArchiveAssociations.shared
-    @ObservedObject private var grants = ArchiveFolderGrants.shared
     @AppStorage(ArchiveOpenMode.preferenceKey) private var action = ArchiveOpenMode.folder
     @State private var confirmation: Confirmation?
     private enum Confirmation: String, Identifiable {
-        case associate = "关联所有压缩格式", restore = "恢复原有默认应用", clear = "清除已记住的目录"
+        case associate = "关联所有压缩格式", restore = "恢复原有默认应用"
         case dmg = "使用 MacRight+ 打开 DMG", iso = "使用 MacRight+ 打开 ISO"
         var id: String { rawValue }
     }
@@ -35,15 +34,6 @@ struct ArchiveOpeningView: View {
             } else if action == .here {
                 Text("直接提取到压缩包所在目录，已有文件会保留。")
                     .font(.callout).foregroundStyle(.secondary)
-            }
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("已记住的目录 · \(grants.count)")
-                    Text("首次解压时可授权当前目录。清除后，再次访问时可能需要重新选择。")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("清除…") { confirmation = .clear }.disabled(grants.count == 0)
             }
         }
         Section {
@@ -67,13 +57,20 @@ struct ArchiveOpeningView: View {
                     Spacer()
                     Button("停止后续操作") { associations.stop() }.disabled(associations.stopping)
                 }
-            } else if !associations.result.isEmpty {
+            } else if !associations.result.isEmpty || !associations.failures.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label(associations.result, systemImage: associations.failures.isEmpty ? "checkmark.circle" : "exclamationmark.triangle")
+                    if !associations.result.isEmpty {
+                        Label(associations.result, systemImage: associations.failures.isEmpty ? "checkmark.circle" : "exclamationmark.triangle")
+                    }
                     ForEach(associations.failures, id: \.self) { reason in
                         Text(reason).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
                 }.font(.callout)
+            }
+            if !associations.busy && !associations.pending.isEmpty {
+                let names = ArchiveDocument.all.filter { associations.pending[$0.id] != nil }.map(\.title)
+                Label("等待系统确认 · " + names.joined(separator: "、") + "。可稍后刷新，原应用记录会保留。",
+                      systemImage: "clock").font(.callout).foregroundStyle(.secondary)
             }
             grid(ArchiveDocument.archives)
             Text("macOS 按文件类型设置默认应用。TAR.GZ、TAR.BZ2 和 TAR.XZ 会分别与 GZ、BZ2 和 XZ 一起更改。分卷请右击 .001 首卷。")
@@ -104,9 +101,6 @@ struct ArchiveOpeningView: View {
                              message: Text("双击映像将进入浏览页。" + (item == .dmg ? "系统可能同时更改 IMG 和 UDIF 的打开方式。" : "")),
                              primaryButton: .default(Text("确认关联")) { apply([document], associate: true) },
                              secondaryButton: .cancel(Text("取消")))
-            case .clear:
-                return Alert(title: Text("清除已记住的目录？"), message: Text("将移除保存的授权记录，目录和文件均会保留。"),
-                             primaryButton: .default(Text("清除")) { grants.clear() }, secondaryButton: .cancel(Text("取消")))
             }
         }
         Section("磁盘映像") {

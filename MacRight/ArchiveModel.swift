@@ -15,28 +15,41 @@ final class ArchiveFolderGrants: ObservableObject {
     private struct Entry: Codable {
         let path: String
         let inode: UInt64
+        let volumeID: String?
         let bookmark: Data
     }
     private let defaults: UserDefaults?
     @Published private var entries: [Entry]
+    fileprivate let invalidated = PassthroughSubject<Set<String>, Never>()
     var count: Int { entries.count }
+    var paths: [String] { entries.map(\.path) }
 
     init(defaults: UserDefaults?) {
         self.defaults = defaults
         let saved = defaults?.data(forKey: Self.key).flatMap { try? PropertyListDecoder().decode([Entry].self, from: $0) }
-        entries = Array((saved ?? []).prefix(Self.limit))
+        var known = Set<String>()
+        entries = Array((saved ?? []).filter {
+            $0.path.hasPrefix("/") && !["/", "/Volumes"].contains($0.path) &&
+            !$0.bookmark.isEmpty && known.insert($0.path).inserted
+        }.prefix(Self.limit))
     }
 
     private func save(_ values: [Entry]) {
+        let removed = Set(entries.filter { old in !values.contains { $0.path == old.path && $0.bookmark == old.bookmark } }
+            .map(\.path))
         entries = values
         if values.isEmpty { defaults?.removeObject(forKey: Self.key) }
         else if let data = try? PropertyListEncoder().encode(values) { defaults?.set(data, forKey: Self.key) }
+        if !removed.isEmpty { invalidated.send(removed) }
     }
 
     func clear() { save([]) }
+    func remove(_ path: String) { save(entries.filter { $0.path != path }) }
+    func add(_ selected: URL) throws { try remember(selected, for: selected) }
 
     private func directoryID(_ url: URL, path: String) -> UInt64? {
-        guard url.isFileURL, url.standardizedFileURL.path == path, !["/", "/Volumes"].contains(path) else { return nil }
+        guard url.isFileURL, [nil, "", "localhost"].contains(url.host), !url.pathComponents.contains(".."),
+              url.standardizedFileURL.path == path, !["/", "/Volumes"].contains(path) else { return nil }
         var info = stat()
         guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
               FileManager.default.isWritableFile(atPath: url.path) else { return nil }
@@ -45,13 +58,18 @@ final class ArchiveFolderGrants: ObservableObject {
 
     func remember(_ selected: URL, for source: URL) throws {
         let path = source.standardizedFileURL.path
-        guard let inode = directoryID(selected, path: path) else { throw SettingsError("只能记住压缩包所在的可写目录。") }
+        let scope = selected.startAccessingSecurityScopedResource()
+        defer { if scope { selected.stopAccessingSecurityScopedResource() } }
+        guard source.isFileURL, let inode = directoryID(selected, path: path) else { throw SettingsError("只能记住所选的可写目录。") }
         let data = try selected.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
-        let entry = Entry(path: path, inode: inode, bookmark: data)
+        let volume = try? selected.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+        let entry = Entry(path: path, inode: inode, volumeID: volume, bookmark: data)
         save([entry] + entries.filter { $0.path != path }.prefix(Self.limit - 1))
     }
 
     func resolve(_ source: URL) -> ArchiveDirectoryAccess? {
+        guard source.isFileURL, [nil, "", "localhost"].contains(source.host),
+              !source.pathComponents.contains("..") else { return nil }
         let path = source.standardizedFileURL.path
         guard let entry = entries.first(where: { $0.path == path }) else { return nil }
         var stale = false
@@ -60,9 +78,12 @@ final class ArchiveFolderGrants: ObservableObject {
                               relativeTo: nil, bookmarkDataIsStale: &stale),
            !stale, url.standardizedFileURL.path == path {
             let access = ArchiveDirectoryAccess(url)
-            if directoryID(url, path: path) == entry.inode { return access }
+            if directoryID(url, path: path) == entry.inode, access.matches(source),
+               entry.volumeID == nil || entry.volumeID == (try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString) {
+                return access
+            }
         }
-        save(entries.filter { $0.path != path })
+        remove(path)
         return nil
     }
 }
@@ -109,11 +130,22 @@ final class ArchiveModel: ObservableObject {
     let queue: ArchiveQueue
     private var preferences = ArchivePreferences()
     private var sourceDirectory: URL?
-    private var access: ArchiveDirectoryAccess?
+    private let grants: ArchiveFolderGrants
+    private var session: [String: ArchiveDirectoryAccess] = [:]
+    private var grantChanges: AnyCancellable?
+    typealias FolderPicker = (_ folder: URL, _ source: Bool, _ canRemember: Bool) -> (url: URL, remember: Bool)?
+    private let folderPicker: FolderPicker
 
-    init(queue: ArchiveQueue? = nil, browser: ArchiveBrowser? = nil) {
-        self.queue = queue ?? ArchiveQueue()
+    init(queue: ArchiveQueue? = nil, browser: ArchiveBrowser? = nil, grants: ArchiveFolderGrants? = nil,
+         folderPicker: FolderPicker? = nil) {
+        let grants = grants ?? ArchiveFolderGrants.shared
+        self.grants = grants
+        self.queue = queue ?? ArchiveQueue(grants: grants)
         self.browser = browser ?? ArchiveBrowser()
+        self.folderPicker = folderPicker ?? Self.presentFolder
+        grantChanges = grants.invalidated.sink { [weak self] paths in
+            for path in paths { self?.session[path] = nil }
+        }
     }
 
     func configure(_ prefs: ArchivePreferences) {
@@ -148,7 +180,7 @@ final class ArchiveModel: ObservableObject {
             configure(try Preferences.shared.menuConfiguration().archive)
             reset()
             let dir = request.resolveParent()
-            access = ArchiveDirectoryAccess(dir)
+            session[dir.standardizedFileURL.path] = ArchiveDirectoryAccess(dir)
             switch request.action {
             case .browseImage, .mount, .eject, .verifyImage, .extractImage: mode = .browseImage
             case .makeImage: mode = .makeImage
@@ -185,6 +217,7 @@ final class ArchiveModel: ObservableObject {
         notice = nil
         var files = [URL]()
         var seen = Set<String>()
+        var reopened = [String: ArchiveDirectoryAccess]()
         for url in urls {
             guard url.isFileURL, url.baseURL == nil, [nil, "", "localhost"].contains(url.host),
                   url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
@@ -199,7 +232,15 @@ final class ArchiveModel: ObservableObject {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             var info = stat()
-            guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            var status = lstat(url.path, &info)
+            if status != 0, errno == EACCES || errno == EPERM {
+                let folder = url.deletingLastPathComponent()
+                if let access = grants.resolve(folder) {
+                    reopened[folder.standardizedFileURL.path] = access
+                    status = lstat(url.path, &info)
+                }
+            }
+            guard status == 0, (info.st_mode & S_IFMT) == S_IFREG else {
                 notice = "无法打开“\(url.lastPathComponent)”。请检查文件是否可访问，不支持文件夹、链接或特殊文件。"
                 return
             }
@@ -213,6 +254,7 @@ final class ArchiveModel: ObservableObject {
         }
 
         reset()
+        session = reopened
         if image || (action == .preview && files.count == 1) {
             mode = image ? .browseImage : .preview
             setInputs(files)
@@ -227,7 +269,7 @@ final class ArchiveModel: ObservableObject {
         case .folder, .here:
             here = action == .here
             if here { location = "source" }
-            start(openingFiles: true)
+            start()
         }
     }
 
@@ -243,9 +285,12 @@ final class ArchiveModel: ObservableObject {
 
     func setInputs(_ urls: [URL]) {
         browser.clear()
+        if !session.isEmpty {
+            let parents = Set(urls.map { $0.deletingLastPathComponent().standardizedFileURL.path })
+            session = session.filter { parents.contains($0.key) && $0.value.matches($0.value.url) }
+        }
         inputs = urls
         sourceDirectory = urls.first?.deletingLastPathComponent()
-        if sourceDirectory?.standardizedFileURL.path != access?.url.standardizedFileURL.path { access = nil }
         if urls.count < 2 { separate = false }
         name = urls.count == 1 ? baseName(urls[0]) : (urls.isEmpty ? "" : "归档")
         clearPasswords()
@@ -389,7 +434,7 @@ final class ArchiveModel: ObservableObject {
         }
     }
 
-    private func chooseFolder(_ url: URL, source: Bool, canRemember: Bool = false) -> URL? {
+    private static func presentFolder(_ url: URL, source: Bool, canRemember: Bool) -> (URL, Bool)? {
         let panel = NSOpenPanel()
         panel.directoryURL = url
         panel.message = source ? "请选择“\(url.lastPathComponent)”以允许读取所选项目及分卷。"
@@ -398,37 +443,71 @@ final class ArchiveModel: ObservableObject {
         panel.canChooseFiles = false
         panel.canCreateDirectories = !source
         panel.prompt = source ? "确认原目录" : "选择保存位置"
-        let remember = NSButton(checkboxWithTitle: "记住此目录，今后允许直接解压到这里", target: nil, action: nil)
+        let remember = NSButton(checkboxWithTitle: "记住原目录，今后允许直接读取和写入", target: nil, action: nil)
         if canRemember {
-            panel.message = "请选择压缩包所在的目录“\(url.lastPathComponent)”以授权解压。仅可记住该目录。"
+            if !source { panel.message = "请选择“\(url.lastPathComponent)”或其他保存位置。仅可记住原目录。" }
             remember.state = .off
             remember.sizeToFit()
             panel.accessoryView = remember
             panel.isAccessoryViewDisclosed = true
         }
+        guard panel.runModal() == .OK, let selected = panel.url else { return nil }
+        return (selected, canRemember && remember.state == .on)
+    }
+
+    private func chooseFolder(_ url: URL, source: Bool, canRemember: Bool) throws -> URL? {
         let token = revision
-        guard panel.runModal() == .OK, token == revision, let selected = panel.url else { return nil }
-        if canRemember && remember.state == .on {
-            do { try ArchiveFolderGrants.shared.remember(selected, for: url) }
+        let prior = (destination, location)
+        guard let (selected, remember) = folderPicker(url, source, canRemember),
+              token == revision, prior == (destination, location) else { return nil }
+        let original = selected.standardizedFileURL.path == url.standardizedFileURL.path
+        guard selected.isFileURL, !(source || remember) || original else {
+            throw SettingsError("请选择原目录“\(url.lastPathComponent)”。更换保存位置时请取消勾选记住原目录。")
+        }
+        let access = ArchiveDirectoryAccess(selected)
+        guard access.matches(selected) else { throw SettingsError("所选目录已失效，请重新选择。") }
+        if canRemember && remember {
+            do { try grants.remember(selected, for: url) }
             catch { notice = "未能记住此目录。\(error.localizedDescription)" }
         }
+        if original && (source || canRemember) { session[url.standardizedFileURL.path] = access }
         return selected
     }
 
-    private func authorizeSource(_ source: URL, files: [URL]? = nil, canRemember: Bool = false) throws -> Bool {
+    // 只允许精确命中的父目录。重新选择文件、目录被替换或用户移除授权时不会沿用旧作用域。
+    private func sourceAccess(_ source: URL) -> ArchiveDirectoryAccess? {
+        let path = source.standardizedFileURL.path
+        if let current = session[path], current.matches(source) { return current }
+        session[path] = nil
+        return nil
+    }
+
+    private func authorizeSource(_ source: URL, files: [URL]? = nil, writing: Bool = false) throws -> Bool {
         let fm = FileManager.default
         let files = files ?? inputs
+        let sourcePath = source.standardizedFileURL.path
+        guard !files.isEmpty, source.isFileURL,
+              files.allSatisfy({ $0.isFileURL && $0.deletingLastPathComponent().standardizedFileURL.path == sourcePath })
+        else { throw SettingsError("请选择同一目录中的项目。") }
         let multipleParts = (extracting || mode == .convert) && files.contains { $0.pathExtension == "001" }
         func readable() -> Bool {
-            files.allSatisfy { fm.isReadableFile(atPath: $0.path) } && (!multipleParts || fm.isReadableFile(atPath: source.path))
+            files.allSatisfy { url in
+                let scope = url.startAccessingSecurityScopedResource()
+                defer { if scope { url.stopAccessingSecurityScopedResource() } }
+                return fm.isReadableFile(atPath: url.path)
+            } && (!multipleParts || fm.isReadableFile(atPath: source.path))
         }
-        if !readable() {
-            guard let dir = chooseFolder(source, source: true, canRemember: canRemember) else { return false }
-            guard dir.standardizedFileURL.path == source.standardizedFileURL.path,
-                  readable() else {
-                throw SettingsError("无法读取所选项目，请检查原目录权限或重新选择文件。")
-            }
-            access = ArchiveDirectoryAccess(dir)
+        // 访达交来的目录即便能读到目录属性，也可能没有保存或枚举分卷的权限。
+        // 需要整个目录时应持有自己的访问令牌，不能借用其他并发任务的临时授权。
+        let readableNow = readable()
+        if !writing && !multipleParts && readableNow { return true }
+        if sourceAccess(source) == nil || !readableNow || (writing && !fm.isWritableFile(atPath: source.path)) {
+            if let grant = grants.resolve(source) { session[sourcePath] = grant }
+        }
+        if readableNow || readable() { return true }
+        guard try chooseFolder(source, source: true, canRemember: true) != nil else { return false }
+        guard readable() else {
+            throw SettingsError("无法读取所选项目，请检查原目录权限或重新选择文件。")
         }
         return true
     }
@@ -445,6 +524,7 @@ final class ArchiveModel: ObservableObject {
     }
 
     func testArchive() {
+        guard !queue.upgrading else { error = ArchiveQueue.upgradeMessage; return }
         guard inputs.count == 1, let file = inputs.first, ArchiveRequest.openSuffix(file) != nil,
               let source = sourceDirectory else { return }
         do {
@@ -453,26 +533,23 @@ final class ArchiveModel: ObservableObject {
             let test = ArchiveJob(inputs: [file], destination: source, format: format, level: level,
                                   name: baseName(file), password: secret.isEmpty ? nil : secret,
                                   hideNames: false, extracting: true, here: false, testing: true)
-            try queue.enqueue([test], access: access)
+            try queue.enqueue([test], access: sourceAccess(source))
             reset()
             submitted = UUID()
         } catch { self.error = error.localizedDescription }
     }
 
-    private func outputFolder(_ source: URL, files: [URL], openingFiles: Bool) throws -> URL? {
+    private func outputFolder(_ source: URL, files: [URL]) throws -> URL? {
         let fm = FileManager.default
-        let canRemember = openingFiles && location == "source" && destination == nil
-        if canRemember, !fm.isWritableFile(atPath: source.path), let grant = ArchiveFolderGrants.shared.resolve(source) {
-            access = grant
-        }
-        guard try authorizeSource(source, files: files, canRemember: canRemember) else { return nil }
+        let canRemember = location == "source" && destination == nil
+        guard try authorizeSource(source, files: files, writing: canRemember) else { return nil }
         var output = destination ?? source
         if destination == nil, ["desktop", "downloads"].contains(location), let home = getpwuid(getuid())?.pointee.pw_dir {
             output = URL(fileURLWithPath: String(cString: home), isDirectory: true)
                 .appendingPathComponent(location == "desktop" ? "Desktop" : "Downloads", isDirectory: true)
         }
         if (destination == nil && location == "choose") || !fm.isWritableFile(atPath: output.path) {
-            guard let dir = chooseFolder(output, source: false, canRemember: canRemember) else { return nil }
+            guard let dir = try chooseFolder(output, source: false, canRemember: canRemember) else { return nil }
             guard fm.isWritableFile(atPath: dir.path) else { throw SettingsError("保存位置不可写，请选择其他目录。") }
             output = dir
             if location != "source" || destination != nil { destination = dir }
@@ -480,28 +557,25 @@ final class ArchiveModel: ObservableObject {
         return output
     }
 
-    func start() { start(openingFiles: false) }
-
-    private func start(openingFiles: Bool) {
+    func start() {
+        guard !queue.upgrading else { error = ArchiveQueue.upgradeMessage; return }
         error = ""
         do {
             try validate()
             // 同时打开多个目录中的压缩包时，按各自的父目录申请授权。全部确认后再入队，
             // 避免用户在后一个目录取消时，前面的压缩包已经被解压。
             let groups = Dictionary(grouping: inputs) { $0.deletingLastPathComponent().path }
-            var pending: [([ArchiveJob], ArchiveDirectoryAccess?)] = []
+            var pending: [(ArchiveJob, ArchiveDirectoryAccess?)] = []
             var seen = Set<String>()
             for file in inputs {
                 let parent = file.deletingLastPathComponent()
                 guard seen.insert(parent.path).inserted, let files = groups[parent.path] else { continue }
                 let source = groups.count == 1 ? sourceDirectory ?? parent : parent
-                guard let output = try outputFolder(source, files: files, openingFiles: openingFiles) else { return }
-                let granted = access?.url.standardizedFileURL.path == parent.standardizedFileURL.path ? access : nil
-                pending.append((makeJobs(for: files, in: output), granted))
+                guard let output = try outputFolder(source, files: files) else { return }
+                let granted = sourceAccess(source)
+                pending += makeJobs(for: files, in: output).map { ($0, granted) }
             }
-            for (jobs, granted) in pending {
-                try queue.enqueue(jobs, access: granted)
-            }
+            try queue.enqueueBatch(pending)
             reset()
             submitted = UUID()
         } catch { self.error = error.localizedDescription }

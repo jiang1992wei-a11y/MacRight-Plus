@@ -654,6 +654,36 @@ func menuCacheTests() throws {
 }
 try menuCacheTests()
 
+// 首次多选不能依赖后台预热、真实包清单或主程序。文件名、目录和混合选区与逐项分类保持一致。
+func largeSelectionTests() throws {
+    let base = root.appendingPathComponent("大量选择", isDirectory: true)
+    let prefs = Preferences(root: base)
+    _ = try prefs.startup()
+    let many = try (0..<1000).map { number -> URL in
+        let file = base.appendingPathComponent("批次 \(number) #.zip", isDirectory: false)
+        try Data().write(to: file)
+        return file
+    }
+    let cache = MenuCache(preferences: prefs)
+    let start = ProcessInfo.processInfo.systemUptime
+    let files = MenuContext(selection: many)
+    let cold = cache.menu(files, action: nil)
+    let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
+    require(files.onlyArchives && files.folderIndices.isEmpty && files.scene == .files)
+    require(files.filenames == many.map(\.lastPathComponent) && files.siblingDirectory?.path == base.path)
+    require(cold.item(withTitle: "分别解压到同名文件夹") != nil && cold.item(withTitle: "新建同级文件夹") != nil)
+    let directory = base.appendingPathComponent("这是目录.zip", isDirectory: true)
+    try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+    let mixed = MenuContext(selection: many + [URL(fileURLWithPath: directory.path, isDirectory: false)])
+    require(mixed.scene == .mixed && !mixed.onlyArchives && mixed.folderIndices == IndexSet(integer: many.count))
+    require(MenuContext(selection: many + [original]).siblingDirectory == nil)
+    cache.prime()
+    let warm = cache.menu(MenuContext(selection: many), action: nil)
+    require(warm.items.map(\.title) == cold.items.map(\.title))
+    print("PASS: 1000 selected files, cold/warm parity, directory classification and mixed parents (\(ms) ms first build)")
+}
+try largeSelectionTests()
+
 // Finder Sync 需要直接注册外置卷，主程序须为受监控的根目录提供系统侧边栏符号。
 func sidebarIconTest() throws {
     let project = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)

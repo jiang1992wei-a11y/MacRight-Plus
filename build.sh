@@ -42,7 +42,7 @@ select_sdk() {
 install_macright() {
   local cache="$HOME/Library/Caches/com.macright.installer"
   mkdir -p "$cache"
-  /usr/bin/lockf -t 0 "$cache/install.lock" /bin/bash "$PROJECT_DIR/Scripts/install.sh" "$1"
+  MACRIGHT_INSTALL_SDK="${SDK_PATH:-}" /usr/bin/lockf -t 0 "$cache/install.lock" /bin/bash "$PROJECT_DIR/Scripts/install.sh" "$1"
 }
 
 if [[ "${1:-}" == "--rollback" ]]; then
@@ -76,18 +76,24 @@ if [[ "${1:-}" == --test ]]; then
     "$PROJECT_DIR/Tests/main.swift" -o "$TEST_DIR/test"
   "$TEST_DIR/test" "$TEST_DIR" "$PROJECT_DIR"
   /bin/bash "$PROJECT_DIR/Scripts/embed-7zip.sh" "$TEST_DIR/Contents" --test
-  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/MacRight/ArchiveTypes.swift" "$PROJECT_DIR/MacRight/ArchiveEngine.swift" \
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/Shared/ArchiveScratch.swift" "$PROJECT_DIR/MacRight/ArchiveTypes.swift" "$PROJECT_DIR/MacRight/ArchiveEngine.swift" \
     "$PROJECT_DIR/Tests/ArchiveEngineTests.swift" -o "$TEST_DIR/archives"
   "$TEST_DIR/archives" "$TEST_DIR/Contents/MacOS/7zz"
-  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/MacRight/ArchiveTypes.swift" "$PROJECT_DIR/MacRight/ArchiveEngine.swift" \
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/Shared/ArchiveScratch.swift" "$PROJECT_DIR/MacRight/ArchiveTypes.swift" "$PROJECT_DIR/MacRight/ArchiveEngine.swift" \
     "$PROJECT_DIR/MacRight/MountedContents.swift" "$PROJECT_DIR/Tests/MountedContentsTests.swift" -o "$TEST_DIR/mounted"
   "$TEST_DIR/mounted"
-  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/MacRight/ArchiveTypes.swift" "$PROJECT_DIR/MacRight/DiskImageEngine.swift" \
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/Shared/ArchiveScratch.swift" "$PROJECT_DIR/MacRight/ArchiveTypes.swift" "$PROJECT_DIR/MacRight/DiskImageEngine.swift" \
     "$PROJECT_DIR/Tests/DiskImageTests.swift" -o "$TEST_DIR/images"
   "$TEST_DIR/images"
   swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR"/Shared/*.swift "${ARCHIVE_SOURCES[@]}" \
     "$PROJECT_DIR/Tests/ArchiveQueueTests.swift" -o "$TEST_DIR/queue"
   "$TEST_DIR/queue" "$TEST_DIR/Contents/MacOS/7zz"
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR"/Shared/*.swift "${ARCHIVE_SOURCES[@]}" \
+    "$PROJECT_DIR/Tests/ArchiveBrowserTests.swift" -o "$TEST_DIR/browser"
+  "$TEST_DIR/browser"
+  swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/Shared/ArchiveScratch.swift" "$PROJECT_DIR/Tests/ArchiveScratchTests.swift" -o "$TEST_DIR/scratch"
+  "$TEST_DIR/scratch"
+  swiftc "${SWIFT_FLAGS[@]}" -typecheck "$PROJECT_DIR/Scripts/prepare-install.swift"
   swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR"/Shared/*.swift "$PROJECT_DIR/MacRight/ArchiveAssociations.swift" \
     "$PROJECT_DIR/Tests/ArchiveAssociationTests.swift" -o "$TEST_DIR/associations"
   "$TEST_DIR/associations" "$PROJECT_DIR/MacRight/Info.plist"
@@ -116,11 +122,13 @@ mkdir -p "$EXT_DIR/MacOS" "$EXT_DIR/Resources/Templates"
 
 HOST_SOURCES=(
   "$PROJECT_DIR/Shared/ArchiveRequest.swift"
+  "$PROJECT_DIR/Shared/ArchiveScratch.swift"
   "${ARCHIVE_SOURCES[@]}"
   "$PROJECT_DIR/MacRight/Views/ArchiveView.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveTasksView.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveBrowserView.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveOpeningView.swift"
+  "$PROJECT_DIR/MacRight/Views/ArchiveMaintenanceView.swift"
   "$PROJECT_DIR/Shared/Constants.swift"
   "$PROJECT_DIR/Shared/Preferences.swift"
   "$PROJECT_DIR/Shared/Backup.swift"

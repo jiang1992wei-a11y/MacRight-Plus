@@ -8,7 +8,8 @@ PENDING="$STATE/pending"
 PREVIOUS="$STATE/previous"
 mkdir -p "$STATE" "$1/Source.app"
 echo next > "$1/Source.app/version"
-stop_macright() { :; }
+stop_extension() { :; }
+host_running() { return 1; }
 sleep() { :; }
 # 模拟注册延迟和首次启用未生效，必须等到安装路径下的记录真正变为 +。
 (
@@ -40,6 +41,15 @@ verify_bundle() { test -f "$1/version"; }
 activate() { [[ "$(cat "$DEST/version")" != failing ]]; }
 (install_main "$1/Source.app")
 [[ "$(cat "$DEST/version")" == next ]]
+# 拒绝、超时或有新任务时，不能先拆扩展，也不能覆盖安装包。
+cp "$STATE/commands" "$STATE/before-stop"
+set +e
+(set -e; prepare_host() { return 1; }; install_main "$1/Source.app")
+blocked=$?
+set -e
+[[ $blocked != 0 && ! -e "$PENDING" && "$(cat "$DEST/version")" == next ]]
+cmp "$STATE/commands" "$STATE/before-stop"
+echo 'PASS: interrupted or refused quit keeps application, registration and tasks untouched'
 echo failing > "$1/Source.app/version"
 set +e
 (set -e; install_main "$1/Source.app")
@@ -49,6 +59,12 @@ set -e
 echo newest > "$1/Source.app/version"
 (install_main "$1/Source.app")
 [[ "$(cat "$DEST/version")" == newest && "$(cat "$PREVIOUS/version")" == next ]]
+set +e
+(set -e; prepare_host() { return 1; }; install_main --rollback)
+blocked=$?
+set -e
+[[ $blocked != 0 && "$(cat "$DEST/version")" == newest && "$(cat "$PREVIOUS/version")" == next ]]
+echo 'PASS: rollback also waits for normal application shutdown'
 (install_main --rollback)
 [[ "$(cat "$DEST/version")" == next && "$(cat "$PREVIOUS/version")" == newest ]]
 mkdir "$PENDING"

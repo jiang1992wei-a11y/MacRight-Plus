@@ -60,6 +60,7 @@ targets:
       - path: Shared
         excludes:
           - "**/.DS_Store"
+          - ArchiveScratch.swift
       - path: FinderSyncExtension/Resources/Templates
         type: folder
         buildPhase: resources

@@ -7,6 +7,108 @@ struct ArchiveEngineTests {
         if try !ok() { fatalError(message) }
     }
 
+    /// 在同一临时卷也能稳定走跨卷复制分支，不需要接入外置盘。
+    private static func retrySnapshots(_ tool: URL, _ job: ArchiveJob, parts: [URL], expected: Data) throws {
+        let fm = FileManager.default
+        let cache = ArchiveSnapshotCache()
+        let directory = job.destination
+        func engine() -> ArchiveEngine {
+            ArchiveEngine(executable: tool, snapshots: cache, clone: { _, _ in false })
+        }
+        func staged() throws -> [URL] {
+            try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasPrefix(".MacRight-") }
+        }
+        func awaitCleanup() throws {
+            let deadline = Date().addingTimeInterval(5)
+            while try !staged().isEmpty, Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+            try require(staged().isEmpty, "重试缓存未回收")
+        }
+        let total = try parts.reduce(Int64(0)) { count, file in
+            count + Int64(try file.resourceValues(forKeys: [.fileSizeKey]).fileSize!)
+        }
+        var copies = 0
+        func attempt(_ secret: String?, shouldCopy: Bool) throws -> [URL] {
+            var attempt = job
+            attempt.password = secret
+            var progress = [Int64]()
+            defer {
+                if shouldCopy {
+                    require(progress.first == 0 && progress.last == total && progress == progress.sorted())
+                    copies += 1
+                } else { require(progress.isEmpty, "重复复制了整个压缩包") }
+            }
+            return try engine().run(attempt, onCopyProgress: { bytes, length in
+                require(length == total)
+                progress.append(bytes)
+            }) { _ in }
+        }
+        func locked(_ secret: String?, shouldCopy: Bool) throws {
+            do {
+                _ = try attempt(secret, shouldCopy: shouldCopy)
+                fatalError("未提示输入正确密码")
+            } catch ArchiveFailure.password {}
+        }
+        try locked(nil, shouldCopy: false)
+        try awaitCleanup()
+        try locked("wrong", shouldCopy: true)
+        try locked("wrong-again", shouldCopy: false)
+        let scratch = try staged()
+        require(scratch.count == 1)
+        let files = try fm.contentsOfDirectory(at: scratch[0], includingPropertiesForKeys: nil)
+        require(files.count == parts.count && files.allSatisfy { $0.lastPathComponent.hasPrefix("source.") })
+        // 中间副本的任一分卷发生变化，同样不得沿用旧快照。
+        try Data([0]).write(to: files[0], options: .atomic)
+        try locked("wrong", shouldCopy: true)
+        // 替换非首卷，长度和内容不变，仍必须重新检查。
+        let last = parts.last!
+        try Data(contentsOf: last).write(to: last, options: .atomic)
+        try locked("wrong", shouldCopy: true)
+        let output = try attempt(job.password, shouldCopy: false)
+        try require(Data(contentsOf: output[0].appendingPathComponent("分卷 原件.bin")) == expected)
+        try awaitCleanup()
+        require(copies == 3)
+        try locked("wrong", shouldCopy: true)
+        cache.clear()
+        try awaitCleanup()
+        let cancelled = engine()
+        do {
+            _ = try cancelled.run(job, onCopyProgress: { _, _ in cancelled.cancel() }) { _ in }
+            fatalError("取消后仍继续复制")
+        } catch ArchiveFailure.cancelled {}
+        try awaitCleanup()
+        print("PASS: password preflight, retry reuses checked snapshots, replaced volume, progress and cancellation cleanup")
+    }
+
+    private static func checkSpace(_ tool: URL, source: URL, dest: URL) throws {
+        let reserve: UInt64 = 16 * 1024 * 1024
+        let low = ArchiveEngine(executable: tool, availableSpace: { _ in reserve + 32 * 1024 }, clone: { _, _ in false })
+        let warning = DispatchSemaphore(value: 0)
+        low.onSpaceWarning = { _ in warning.signal() }
+        func job(_ format: ArchiveFormat, input: URL, converting: Bool = false) -> ArchiveJob {
+            ArchiveJob(inputs: [input], destination: dest, format: format, level: .fast, name: "空间测试",
+                       hideNames: false, extracting: false, here: false, converting: converting)
+        }
+        func insufficient(_ engine: ArchiveEngine, _ job: ArchiveJob) throws {
+            let before = Set(try FileManager.default.contentsOfDirectory(atPath: dest.path))
+            do {
+                _ = try engine.run(job) { _ in }
+                fatalError("预检应当阻止无法落盘的操作")
+            } catch ArchiveFailure.message(let text) { require(text == ArchiveEngine.capacityError.localizedDescription) }
+            try require(Set(FileManager.default.contentsOfDirectory(atPath: dest.path)) == before)
+        }
+        try insufficient(low, job(.tar, input: source))
+        try insufficient(low, job(.gzip, input: source))
+        let packed = try low.run(job(.seven, input: source)) { _ in }[0]
+        require(warning.wait(timeout: .now()) == .success, "可能压缩成功的任务只提示空间风险")
+        let extraction = ArchiveJob(inputs: [packed], destination: dest, format: .seven, level: .fast, name: "展开",
+                                    hideNames: false, extracting: true, here: false)
+        try insufficient(low, extraction)
+        let sharedDisk = ArchiveEngine(executable: tool, availableSpace: { _ in reserve + 3 * 1024 * 1024 })
+        try insufficient(sharedDisk, job(.tar, input: packed, converting: true))
+        print("PASS: storage preflight for packing, TAR intermediates, extraction and same-volume conversion")
+    }
+
     static func main() throws {
         let fm = FileManager.default
         let tool = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -225,6 +327,11 @@ struct ArchiveEngineTests {
                 markDownload(file)
                 try require(engine().list(file, password: nil) == [expected])
                 try verify(file)
+                let noSpace = ArchiveEngine(executable: tool, availableSpace: { _ in 0 })
+                try require(noSpace.list(file, password: nil) == [expected])
+                var verifyOnly = extract(file)
+                verifyOnly.testing = true
+                try require(noSpace.run(verifyOnly) { _ in }.isEmpty)
                 var selected = extract(file)
                 selected.selectedPaths = ["../outside"]
                 try expectFailure(selected)
@@ -327,6 +434,7 @@ struct ArchiveEngineTests {
         let partSource = base.appendingPathComponent("分卷 原件.bin")
         let partData = Data(repeating: 0x5a, count: 2 * 1024 * 1024 + 37)
         try partData.write(to: partSource)
+        try checkSpace(tool, source: partSource, dest: base)
         for type in [ArchiveFormat.zip, .seven] {
             let key = type == .zip ? "zip demo" : "分卷示例"
             var job = pack(type, key, level: .store, inputs: [partSource], name: "多卷")
@@ -343,6 +451,7 @@ struct ArchiveEngineTests {
             try require(Data(contentsOf: stale) == content)
             try expectFailure(extract(parts[0]), password: true)
             try expectFailure(extract(parts[0], "wrong"), password: true)
+            try retrySnapshots(tool, extract(parts[0], key), parts: parts, expected: partData)
             let result = try perform(extract(parts[0], key))[0]
             try require(Data(contentsOf: result.appendingPathComponent(partSource.lastPathComponent)) == partData)
             let listed = try engine().list(parts[0], password: key)

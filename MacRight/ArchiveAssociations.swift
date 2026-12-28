@@ -80,11 +80,14 @@ private struct SystemDocumentWorkspace: DocumentWorkspace {
 final class ArchiveAssociations: ObservableObject {
     static let shared = ArchiveAssociations()
     private static let savedKey = "archivePreviousHandlers.v1"
+    private static let pendingKey = "archivePendingHandlers.v1"
+    private var recheck: Task<Void, Never>?
     private let defaults: UserDefaults
     private let workspace: DocumentWorkspace
     private let own: DocumentHandler
     @Published private(set) var current: [String: DocumentHandler] = [:]
     @Published private(set) var previous: [String: DocumentHandler]
+    @Published private(set) var pending: [String: Bool]
     @Published private(set) var operation = ""
     @Published private(set) var result = ""
     @Published private(set) var failures: [String] = []
@@ -97,6 +100,7 @@ final class ArchiveAssociations: ObservableObject {
         self.own = own ?? DocumentHandler(bundleID: Bundle.main.bundleIdentifier ?? "com.macright.app", url: Bundle.main.bundleURL)
         previous = defaults.data(forKey: Self.savedKey)
             .flatMap { try? PropertyListDecoder().decode([String: DocumentHandler].self, from: $0) } ?? [:]
+        pending = defaults.dictionary(forKey: Self.pendingKey) as? [String: Bool] ?? [:]
     }
 
     func refresh() {
@@ -104,6 +108,24 @@ final class ArchiveAssociations: ObservableObject {
         var map = [String: DocumentHandler]()
         for item in ArchiveDocument.all { map[item.id] = workspace.current(item) }
         current = map
+        // 系统回调与查询结果可能不同步。重新激活或重启后仅复核，绝不静默重设用户选择。
+        for item in ArchiveDocument.all {
+            guard let enable = pending[item.id], let actual = current[item.id] else { continue }
+            let old = previous[item.id]?.bundleID
+            if enable && actual.bundleID == own.bundleID {
+                setPending(nil, item)
+            } else if !enable && actual.bundleID == old {
+                try? record(nil, for: item)
+                setPending(nil, item)
+            } else if actual.bundleID != own.bundleID && actual.bundleID != old {
+                setPending(nil, item)
+            }
+        }
+    }
+
+    private func setPending(_ value: Bool?, _ item: ArchiveDocument) {
+        pending[item.id] = value
+        defaults.set(pending, forKey: Self.pendingKey)
     }
 
     func handles(_ item: ArchiveDocument) -> Bool {
@@ -126,6 +148,7 @@ final class ArchiveAssociations: ObservableObject {
     // 系统可能逐项询问用户。串行等待确认，每项均回读实际处理程序。
     func apply(_ items: [ArchiveDocument], associate: Bool) async {
         guard !busy, !items.isEmpty else { return }
+        recheck?.cancel()
         stopping = false
         result = ""
         failures = []
@@ -139,7 +162,7 @@ final class ArchiveAssociations: ObservableObject {
                 let next: DocumentHandler
                 if associate {
                     // 在调用系统前记录原应用，即使重启也能恢复。重复关联不能把原件改成自己。
-                    try record(current[item.id], for: item)
+                    if let original = current[item.id] { try record(original, for: item) }
                     next = own
                 } else {
                     guard let old = previous[item.id], old.bundleID != own.bundleID else {
@@ -147,22 +170,30 @@ final class ArchiveAssociations: ObservableObject {
                     }
                     next = old
                 }
+                setPending(associate, item)
                 try await workspace.change(item, to: next)
                 for _ in 0..<8 {
                     if workspace.current(item)?.bundleID == next.bundleID { break }
                     try await Task.sleep(nanoseconds: 100_000_000)
                 }
-                guard workspace.current(item)?.bundleID == next.bundleID else {
-                    throw SettingsError("系统没有切换默认应用，请在访达「显示简介」中核对。")
-                }
+                guard workspace.current(item)?.bundleID == next.bundleID else { continue }
                 if !associate { try record(nil, for: item) }
+                setPending(nil, item)
                 changed += 1
             } catch {
-                failures.append(item.title + " · " + error.localizedDescription)
-                if associate && workspace.current(item)?.bundleID != own.bundleID {
-                    try? record(nil, for: item)
+                let err = error as NSError
+                if (err.domain == NSCocoaErrorDomain && err.code == NSUserCancelledError) ||
+                    (err.domain == NSOSStatusErrorDomain && err.code == -128) {
+                    setPending(nil, item)
+                    stopping = true
+                    break
                 }
-                if (error as NSError).code == NSUserCancelledError || (error as NSError).code == -128 { break }
+                setPending(nil, item)
+                if let reason = error as? SettingsError {
+                    failures.append(item.title + " · " + reason.localizedDescription)
+                } else {
+                    failures.append(item.title + " · 系统未确认更改，原应用记录已保留。请刷新后重试。")
+                }
             }
             current[item.id] = workspace.current(item)
         }
@@ -170,5 +201,16 @@ final class ArchiveAssociations: ObservableObject {
         operation = ""
         stopping = false
         refresh()
+        if !pending.isEmpty {
+            result = ""
+            recheck = Task { [weak self] in
+                for seconds in [1, 3, 6] {
+                    do { try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000) }
+                    catch { return }
+                    guard let self, !self.pending.isEmpty else { return }
+                    self.refresh()
+                }
+            }
+        }
     }
 }

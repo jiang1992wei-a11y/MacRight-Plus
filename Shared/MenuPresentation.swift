@@ -24,6 +24,7 @@ struct MenuContext {
     private(set) var isPreview = true
     private(set) var onlyArchives = false
     private(set) var singleImage = false
+    private(set) var folderIndices = IndexSet()
 
     init(scene: MenuScene, filenames: [String] = []) {
         self.scene = scene
@@ -43,23 +44,47 @@ struct MenuContext {
             isPreview = false
             return
         }
-        let files = selection.filter { !Self.isFolder($0) }
+        let parent = first.deletingLastPathComponent()
+        let directory = parent.path
+        var sameParent = parent.isFileURL && directory != "/" && directory != "/Volumes"
+        var files = [String]()
+        files.reserveCapacity(selection.count)
+        var folders = IndexSet()
+        // 单次遍历，普通文件只取一次本地路径。包目录仍按文件处理，不靠后缀猜测。
+        for (index, url) in selection.enumerated() {
+            let path = url.path
+            let last = path.lastIndex(of: "/")
+            if index > 0 && sameParent {
+                sameParent = url.isFileURL && last.map { path[..<$0] == directory } == true
+            }
+            if Self.isFolder(url, path: path) {
+                folders.insert(index)
+            } else if let last, !path.hasSuffix("/") {
+                files.append(String(path[path.index(after: last)...]))
+            } else {
+                files.append(url.lastPathComponent)
+            }
+        }
         let kind: MenuScene
         if selection.count == 1 { kind = files.isEmpty ? .folder : .file }
         else if files.isEmpty { kind = .folders }
         else { kind = files.count == selection.count ? .files : .mixed }
-        self.init(scene: kind, filenames: files.map(\.lastPathComponent))
+        self.init(scene: kind, filenames: files)
+        folderIndices = folders
         isPreview = false
-        // 只按所选条目的直接父目录判断，不跟随符号链接，也不把卷本身当作普通文件夹。
-        let parent = first.deletingLastPathComponent()
-        let path = parent.path
-        guard parent.isFileURL, path != "/", path != "/Volumes",
-              selection.dropFirst().allSatisfy({ $0.isFileURL && $0.deletingLastPathComponent().path == path })
-        else { return }
-        siblingDirectory = parent
+        if sameParent { siblingDirectory = parent }
     }
 
     static func isFolder(_ url: URL) -> Bool {
+        isFolder(url, path: url.path)
+    }
+
+    private static func isFolder(_ url: URL, path: String) -> Bool {
+        // 大量普通文件不需要逐个询问 Launch Services 的包属性。目录、链接和不确定项沿用原判定。
+        if url.isFileURL && !url.hasDirectoryPath {
+            var info = stat()
+            if lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG { return false }
+        }
         guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) else {
             return url.hasDirectoryPath
         }

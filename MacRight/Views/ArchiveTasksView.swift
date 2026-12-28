@@ -14,13 +14,20 @@ struct ArchiveTasksView: View {
         let ongoing = queue.tasks.filter { !$0.phase.terminal }
         let recent = queue.tasks.filter { $0.phase.terminal }
         VStack(spacing: 14) {
+            if queue.upgrading {
+                HStack {
+                    Label("任务结束后将退出并升级，请继续暂停的任务或输入密码。", systemImage: "clock")
+                    Spacer()
+                    Button("取消升级") { queue.setUpgrading(false) }
+                }.padding(10).background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            }
             HStack {
                 Text(ongoing.isEmpty ? "没有进行中的任务" : "\(ongoing.count) 项待处理")
                     .fontWeight(.medium)
                 Text("·  最多同时运行 \(queue.limit) 项").foregroundStyle(.secondary)
                 Spacer()
                 Button(action: newTask) { Label("新建任务", systemImage: "plus") }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderedProminent).disabled(queue.upgrading)
             }
             if queue.tasks.isEmpty {
                 VStack(spacing: 10) {
@@ -45,6 +52,7 @@ struct ArchiveTasksView: View {
                         if !recent.isEmpty {
                             HStack {
                                 Text("最近任务").font(.headline)
+                                Text("最多 \(ArchiveQueue.historyLimit) 项").font(.caption).foregroundStyle(.secondary)
                                 Spacer()
                                 Button("清除记录") { queue.clearCompleted() }
                                     .buttonStyle(.link)
@@ -150,18 +158,23 @@ private struct ArchiveTaskRow: View {
                 HStack(spacing: 8) { actions }.fixedSize()
             }
             if task.phase == .running || task.phase == .paused || task.phase == .cancelling {
-                ProgressView(value: task.progress < 0 ? nil : task.progress)
+                let displayed = task.copyFraction ?? task.progress
+                ProgressView(value: displayed < 0 ? nil : displayed)
                     .progressViewStyle(.linear).tint(color)
                     .accessibilityLabel(outputTitle + "进度")
                 HStack {
                     Text(task.stats).lineLimit(2)
                     Spacer()
-                    if task.progress >= 0 {
-                        Text(task.progress, format: .percent.precision(.fractionLength(0)))
+                    if displayed >= 0 {
+                        Text(displayed, format: .percent.precision(.fractionLength(0)))
                             .fontWeight(.semibold)
                     }
                 }
                 .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                if !task.spaceWarning.isEmpty {
+                    Label(task.spaceWarning, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
             }
             if !task.error.isEmpty {
                 Text(task.error).foregroundStyle(.red).font(.callout).textSelection(.enabled)
@@ -197,6 +210,7 @@ private struct ArchiveTaskRow: View {
             Button("输入密码…", action: requestPassword).buttonStyle(.borderedProminent)
         case .failed, .cancelled:
             Button { queue.retry(task.id) } label: { Label("重试", systemImage: "arrow.clockwise") }
+                .disabled(queue.upgrading)
         case .finished:
             if !task.results.isEmpty {
                 Button("在访达中显示") { queue.reveal(task.id) }.buttonStyle(.link)
@@ -303,6 +317,7 @@ struct ArchivePreferencesView: View {
     var body: some View {
         Form {
             ArchiveOpeningView()
+            ArchiveMaintenanceView()
             Section("压缩") {
                 Picker("默认格式", selection: defaultFormat) {
                     ForEach(ArchiveFormat.allCases, id: \.self) { Text($0.rawValue).tag($0) }

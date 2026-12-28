@@ -14,7 +14,7 @@ plutil -replace CFBundleShortVersionString -string "$version" "$bundle/Contents/
 plutil -replace CFBundleVersion -string "$build" "$bundle/Contents/Info.plist"
 swiftc -sdk "$sdk" -target arm64-apple-macosx13.0 -O -module-name DiskImages \
     "$root/MacRight/ImageInterface.swift" "$root/MacRight/ArchiveTypes.swift" \
-    "$root/MacRight/DiskImageEngine.swift" "$root/ImageService/Service.swift" \
+    "$root/Shared/ArchiveScratch.swift" "$root/MacRight/DiskImageEngine.swift" "$root/ImageService/Service.swift" \
     -o "$bundle/Contents/MacOS/DiskImages"
 codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$bundle"
 codesign --verify --strict "$bundle"

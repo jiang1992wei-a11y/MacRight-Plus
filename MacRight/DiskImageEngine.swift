@@ -5,6 +5,9 @@ import Darwin
 /// expand 在提交任务前设置。取消状态和子进程句柄由锁保护。
 final class DiskImageEngine: @unchecked Sendable {
     var expand: ((URL, String?) throws -> Void)?
+    var onSpaceWarning: (@Sendable (String) -> Void)?
+    typealias Space = (device: dev_t, bytes: UInt64)
+    private let space: (URL) throws -> Space
 
     private let fm = FileManager.default
     private let lock = NSLock()
@@ -13,6 +16,18 @@ final class DiskImageEngine: @unchecked Sendable {
     private static let prefix = ".MacRight-Image-"
     private static let invalid = ArchiveFailure.message("请选择可访问的本地 DMG 或 ISO 文件。")
     private static let unreadable = ArchiveFailure.message("无法读取磁盘映像，请检查格式和文件是否完整。")
+
+    init(space: @escaping (URL) throws -> Space = DiskImageEngine.freeSpace) {
+        self.space = space
+    }
+
+    private static func freeSpace(_ directory: URL) throws -> Space {
+        let values = try FileManager.default.attributesOfFileSystem(forPath: directory.path)
+        guard let free = values[.systemFreeSize] as? NSNumber else {
+            throw ArchiveFailure.message("无法读取磁盘可用空间，请检查保存位置。")
+        }
+        return (try info(directory.resolvingSymlinksInPath()).st_dev, free.uint64Value)
+    }
 
     func cancel() {
         lock.withLock {
@@ -47,14 +62,30 @@ final class DiskImageEngine: @unchecked Sendable {
               try info(url).st_mode & S_IFMT == S_IFREG else { throw invalid }
     }
 
+    private struct InputSize {
+        var bytes: Int64 = 0
+        var estimate: UInt64 = 0
+
+        mutating func add(_ item: stat) throws {
+            let size = item.st_mode & S_IFMT == S_IFDIR ? 0 : item.st_size
+            guard size >= 0, UInt64(size) + estimate < UInt64(Int64.max / 4) else {
+                throw ArchiveFailure.message("所选内容过大，请分批创建映像。")
+            }
+            bytes += size
+            estimate += UInt64(size) + 4096 // 文件系统分配单元及目录记录
+        }
+    }
+
     /// 拒绝链接和特殊文件，避免将选区外的内容带入镜像。
-    private func checkTree(_ url: URL) throws {
+    private func checkTree(_ url: URL, size: inout InputSize) throws {
         func validate(_ item: URL) throws -> Bool {
             try checkpoint()
-            let type = try Self.info(item).st_mode & S_IFMT
+            let info = try Self.info(item)
+            let type = info.st_mode & S_IFMT
             guard type == S_IFDIR || type == S_IFREG else {
                 throw ArchiveFailure.message("所选内容含符号链接或特殊文件，请移除后重试。")
             }
+            try size.add(info)
             return type == S_IFDIR
         }
         guard try validate(url) else { return }
@@ -67,8 +98,63 @@ final class DiskImageEngine: @unchecked Sendable {
         if let failure { throw failure }
     }
 
+    // 生成原始映像后立即删除输入副本；扩容前删除原始映像。按实际重叠的阶段估算峰值，
+    // 同盘不能把可用空间重复计算，分盘时也不能拿目标盘的余量抵扣私有目录的开销。
+    private func checkSpace(_ size: InputSize, work: URL, destination: URL, kind: String, encrypted: Bool) throws {
+        let scratch = try space(work)
+        let output = work == destination ? scratch : try space(destination)
+        let shared = scratch.device == output.device
+        let mib: UInt64 = 1_048_576
+        let raw = size.estimate + size.estimate / 100 + 8 * mib
+        let product = raw + (kind == "UDRW" ? 65 * mib : 0)
+        let workingPeak = max(2 * raw, product)
+        let commonPeak = kind == "UDRW" && encrypted ? max(workingPeak, 2 * product) : workingPeak
+        func require(_ bytes: UInt64, on volume: Space, _ name: String) throws {
+            let expected = bytes + 16 * mib
+            if volume.bytes < expected {
+                let amount = ByteCountFormatter.string(fromByteCount: Int64(clamping: expected), countStyle: .file)
+                throw ArchiveFailure.message("\(name)空间不足，创建映像预计需要约 \(amount) 可用空间。")
+            }
+        }
+        if shared {
+            try require(commonPeak, on: scratch, "保存位置所在磁盘")
+        } else {
+            try require(workingPeak, on: scratch, "本机临时目录所在磁盘")
+            if kind == "UDZO" {
+                try require(0, on: output, "保存位置所在磁盘")
+                if output.bytes < product + 16 * mib {
+                    onSpaceWarning?("目标磁盘可能无法容纳压缩映像，实际所需空间取决于压缩率。")
+                }
+            } else {
+                try require(product, on: output, "保存位置所在磁盘")
+            }
+        }
+    }
+
+    // copyfile 保留原有资源分支与扩展属性，并在大文件复制期间响应取消。
+    private func copyInput(_ source: URL, to target: URL) throws {
+        try checkpoint()
+        guard let state = copyfile_state_alloc() else { throw Self.invalid }
+        defer { copyfile_state_free(state) }
+        let callback: copyfile_callback_t = { _, stage, _, _, _, context in
+            guard let context, stage != COPYFILE_ERR else { return COPYFILE_QUIT }
+            let engine = Unmanaged<DiskImageEngine>.fromOpaque(context).takeUnretainedValue()
+            return engine.lock.withLock { engine.cancelled } ? COPYFILE_QUIT : COPYFILE_CONTINUE
+        }
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        guard copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CTX), context) == 0,
+              copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CB),
+                                 unsafeBitCast(callback, to: UnsafeRawPointer.self)) == 0 else { throw Self.invalid }
+        let flags = COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_NOFOLLOW | COPYFILE_EXCL | COPYFILE_CLONE
+        let result = copyfile(source.path, target.path, state, copyfile_flags_t(flags))
+        let code = errno
+        try checkpoint()
+        if result != 0 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(code)) }
+    }
+
     func create(inputs: [URL], destination: URL, name: String, format: String, mode: String,
-                password: String?, progress: @escaping (Double) -> Void) throws -> URL {
+                password: String?, onTotalBytes: ((Int64) -> Void)? = nil,
+                progress: @escaping (Double) -> Void) throws -> URL {
         try checkpoint()
         guard !inputs.isEmpty, destination.isFileURL, Self.validName(name), ["ISO", "DMG"].contains(format) else {
             throw ArchiveFailure.message("请选择输入项目、保存目录并填写有效的映像名称。")
@@ -82,35 +168,41 @@ final class DiskImageEngine: @unchecked Sendable {
         defer { scopes.forEach { $0.stopAccessingSecurityScopedResource() } }
         let parent = destination.resolvingSymlinksInPath().standardizedFileURL
         var names = Set<String>()
+        var size = InputSize()
+        progress(-1)
         for input in inputs {
+            try checkpoint()
             let path = input.resolvingSymlinksInPath().standardizedFileURL
             guard input.isFileURL, Self.validName(input.lastPathComponent),
                   !parent.pathComponents.starts(with: path.pathComponents),
                   names.insert(input.lastPathComponent.lowercased()).inserted else {
                 throw ArchiveFailure.message("请检查所选项目是否同名，保存位置不能在待打包目录内部。")
             }
+            try checkTree(input, size: &size)
         }
+        onTotalBytes?(size.bytes)
+        try checkpoint()
         // 加密前的内容不写到目标盘。读写映像的临时扩容也需要支持 POSIX 权限的本地目录。
         let privateStage = password != nil || (!iso && mode == "readwrite")
-        let work = (privateStage ? fm.temporaryDirectory : destination)
-            .appendingPathComponent(Self.prefix + UUID().uuidString, isDirectory: true)
-        try fm.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? fm.removeItem(at: work) }
-        let outputStage = privateStage ? destination.appendingPathComponent(Self.prefix + UUID().uuidString, isDirectory: true) : work
-        if privateStage {
-            try fm.createDirectory(at: outputStage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        }
-        defer { if privateStage { try? fm.removeItem(at: outputStage) } }
+        let directory = privateStage ? fm.temporaryDirectory : destination
+        try checkSpace(size, work: directory, destination: destination,
+                       kind: iso ? "ISO" : kinds[mode] ?? "", encrypted: password != nil)
+        try checkpoint()
+        let work = try ArchiveScratch.create(in: directory, prefix: Self.prefix)
+        defer { ArchiveScratch.remove(work) }
+        let outputStage = privateStage ? try ArchiveScratch.create(in: destination, prefix: Self.prefix) : work
+        defer { if privateStage { ArchiveScratch.remove(outputStage) } }
         let stage = work.appendingPathComponent("contents", isDirectory: true)
         try fm.createDirectory(at: stage, withIntermediateDirectories: false)
         progress(0)
         for (i, input) in inputs.enumerated() {
-            try checkTree(input)
             let target = stage.appendingPathComponent(input.lastPathComponent, isDirectory: input.hasDirectoryPath)
-            try fm.copyItem(at: input, to: target)
+            try copyInput(input, to: target)
             progress(0.25 * Double(i + 1) / Double(inputs.count))
         }
-        try checkTree(stage)
+        var copied = InputSize()
+        try checkTree(stage, size: &copied)
+        guard copied.bytes == size.bytes else { throw ArchiveFailure.message("所选内容已改变，请重新创建映像。") }
         let product = outputStage.appendingPathComponent(iso ? "image.iso" : "image.dmg")
         let volumeName = String(name.prefix(iso ? 16 : 80))
         if iso {
@@ -121,11 +213,14 @@ final class DiskImageEngine: @unchecked Sendable {
             let raw = work.appendingPathComponent("base.dmg")
             try execute(["makehybrid", "-hfs", "-hfs-volume-name", volumeName, "-quiet", "-o", raw.path, stage.path],
                         failure: "生成 HFS+ 文件系统失败，请检查所选文件名与磁盘空间。")
+            try fm.removeItem(at: stage)
             progress(0.52)
             if mode == "readwrite" {
                 let temporary = work.appendingPathComponent("image.dmg")
                 try convert(raw, temporary, kind: "UDRW", password: nil)
+                try fm.removeItem(at: raw)
                 progress(0.68)
+                try checkpoint()
                 // 先扩容，随后才加密。辅助进程不需要创建密码。
                 if let expand { try expand(temporary, nil) }
                 else { try expandReadWrite(temporary, password: nil) }
@@ -133,7 +228,10 @@ final class DiskImageEngine: @unchecked Sendable {
                 if let password {
                     try convert(temporary, product, kind: "UDRW", password: password)
                 } else {
-                    try fm.moveItem(at: temporary, to: product)
+                    if renamex_np(temporary.path, product.path, UInt32(RENAME_EXCL)) != 0 {
+                        guard errno == EXDEV else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+                        try copyInput(temporary, to: product)
+                    }
                 }
             } else if let kind = kinds[mode] {
                 try convert(raw, product, kind: kind, password: password)

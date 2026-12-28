@@ -1,7 +1,7 @@
 import Foundation
 
 // 目录的全部子项按连续范围索引。选择子文件时不会因其父目录也被勾选而误提取兄弟项目。
-struct ArchiveCatalog {
+struct ArchiveCatalog: Sendable {
     enum Mark { case all, partial, none }
 
     let id = UUID()
@@ -13,14 +13,14 @@ struct ArchiveCatalog {
     private(set) var checked: IndexSet
     var folder = ""
     var query = ""
-    var mountedRoot: URL?
+    let mountedRoot: URL?
     var count: Int { leaves.count }
     var all: Bool { checked.count == count }
     var selected: Int { checked.count }
     var currentIsRoot: Bool { folder.isEmpty }
     var hasSelection: Bool { !checked.isEmpty }
 
-    init(_ entries: [ArchiveMember], mountedRoot: URL? = nil) {
+    init(_ entries: [ArchiveMember], mountedRoot: URL? = nil, preserving prior: ArchiveCatalog? = nil) {
         let ordered = entries.map { ($0, $0.path + ($0.isDirectory ? "/" : "")) }
             .sorted { $0.1.utf8.lexicographicallyPrecedes($1.1.utf8) }
         let items = ordered.map(\.0)
@@ -46,12 +46,48 @@ struct ArchiveCatalog {
         self.children = children
         leaves = terminals
         checked = terminals
+        // 只在同一来源刷新时继承上下文，不能把其他宗卷的勾选套到当前目录。
+        guard let prior, prior.mountedRoot == mountedRoot else { return }
+        query = prior.query
+        folder = prior.folder
+        if !folder.isEmpty && children[folder] == nil &&
+            !items.contains(where: { $0.path == folder && $0.isDirectory }) {
+            repeat { folder = (folder as NSString).deletingLastPathComponent }
+            while !folder.isEmpty && children[folder] == nil
+        }
+        if !prior.all {
+            // 按叶子路径恢复局部选择，不选中新出现的同级项或由文件变成的目录。
+            var selected = [String: Bool]()
+            for index in prior.checked { selected[prior.items[index].path] = prior.items[index].isDirectory }
+            checked = []
+            for index in terminals where selected[items[index].path] == items[index].isDirectory {
+                checked.insert(index)
+            }
+        }
     }
 
+    var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var folderContents: [Int] { children[folder] ?? [] }
+
+    // 给同步调用方保留直接查询，视图只在关键词变化时调用下方的异步搜索。
     var visible: [Int] {
-        let search = query.trimmingCharacters(in: .whitespaces)
-        if search.isEmpty { return children[folder] ?? [] }
-        return items.indices.filter { items[$0].path.localizedStandardContains(search) }
+        let term = searchTerm
+        if term.isEmpty { return folderContents }
+        return items.indices.filter { items[$0].path.localizedStandardContains(term) }
+    }
+
+    // 快照只持有路径条目。勾选、切换条目或更换预览不会让旧搜索覆盖新状态。
+    func search(_ term: String) async throws -> [Int] {
+        let task = Task.detached(priority: .userInitiated) { [items] in
+            var matches = [Int]()
+            for index in items.indices {
+                if index.isMultiple(of: 64) { try Task.checkCancellation() }
+                if items[index].path.localizedStandardContains(term) { matches.append(index) }
+            }
+            return matches
+        }
+        return try await withTaskCancellationHandler(operation: { try await task.value },
+                                                     onCancel: { task.cancel() })
     }
 
     mutating func enter(_ index: Int) {

@@ -34,7 +34,7 @@ struct ArchiveBrowserView: View {
                     Button("转换格式") { model.setMode(.convert) }
                     Button("测试完整性", action: model.testArchive)
                 }
-                Button { browser.run(.list) } label: { Image(systemName: "arrow.clockwise") }
+                Button { browser.refresh() } label: { Image(systemName: "arrow.clockwise") }
                     .help("重新读取目录").accessibilityLabel("重新读取目录")
             }
         }
@@ -93,10 +93,13 @@ struct ArchiveBrowserView: View {
 
 private struct CatalogView: View {
     @Binding var catalog: ArchiveCatalog
-    private var searching: Bool { !catalog.query.trimmingCharacters(in: .whitespaces).isEmpty }
+    @State private var result: (term: String, rows: [Int])?
 
     var body: some View {
-        let visible = catalog.visible
+        let term = catalog.searchTerm
+        let searching = !term.isEmpty
+        let waiting = searching && result?.term != term
+        let visible = searching ? (result?.rows ?? []) : catalog.folderContents
         HStack(spacing: 8) {
             Button {
                 if searching { catalog.query = "" }
@@ -112,7 +115,22 @@ private struct CatalogView: View {
             Button(catalog.all ? "取消全选" : "全选") { catalog.toggleAll() }
                 .disabled(catalog.count == 0).help("作用于整个目录树")
         }
-        if visible.isEmpty {
+        // CatalogView 的外层 id 绑定目录快照。勾选只更新标记，不重启搜索或重新遍历路径。
+        .task(id: term) {
+            guard waiting else { return }
+            do {
+                try await Task.sleep(nanoseconds: 180_000_000)
+                let rows = try await catalog.search(term)
+                try Task.checkCancellation()
+                if catalog.searchTerm == term { result = (term, rows) }
+            } catch is CancellationError {
+                // 新关键词或新目录已经接管结果。
+            } catch { result = (term, []) }
+        }
+        if waiting {
+            ProgressView("正在搜索…").controlSize(.small)
+                .frame(maxWidth: .infinity, minHeight: 62)
+        } else if visible.isEmpty {
             Text(searching ? "没有匹配的项目" : "此目录为空")
                 .foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 62)
         } else {
@@ -120,7 +138,7 @@ private struct CatalogView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(visible, id: \.self) { index in
                         if catalog.items.indices.contains(index) {
-                            entry(index)
+                            entry(index, searching: searching)
                         }
                     }
                 }
@@ -130,7 +148,7 @@ private struct CatalogView: View {
         }
     }
 
-    private func entry(_ index: Int) -> some View {
+    private func entry(_ index: Int, searching: Bool) -> some View {
         let member = catalog.items[index]
         let title = searching ? member.path : (member.path as NSString).lastPathComponent
         let mark = catalog.mark(index)
