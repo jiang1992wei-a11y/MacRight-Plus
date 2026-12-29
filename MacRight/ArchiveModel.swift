@@ -4,6 +4,12 @@ import UserNotifications
 
 enum ArchiveOpenMode: String, CaseIterable {
     case folder, here, preview, ask
+
+    static let preferenceKey = "archiveDoubleClickAction"
+
+    func usesMainWindow(for files: [URL]) -> Bool {
+        self == .preview || self == .ask || files.contains(where: ArchiveRequest.isImage)
+    }
 }
 
 // 用户主动选择记住的目录仅保存在主程序的偏好中，不随菜单配置或备份导出。
@@ -269,7 +275,7 @@ final class ArchiveModel: ObservableObject {
         case .folder, .here:
             here = action == .here
             if here { location = "source" }
-            start()
+            start(documentOpen: action)
         }
     }
 
@@ -554,7 +560,7 @@ final class ArchiveModel: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
-    private func outputFolder(_ source: URL, files: [URL]) throws -> URL? {
+    private func outputFolder(_ source: URL, files: [URL], documentOpen: ArchiveOpenMode?) throws -> URL? {
         let fm = FileManager.default
         let canRemember = location == "source" && destination == nil
         guard try authorizeSource(source, files: files, writing: canRemember) else { return nil }
@@ -563,7 +569,11 @@ final class ArchiveModel: ObservableObject {
             output = URL(fileURLWithPath: String(cString: home), isDirectory: true)
                 .appendingPathComponent(location == "desktop" ? "Desktop" : "Downloads", isDirectory: true)
         }
-        if (destination == nil && location == "choose") || !fm.isWritableFile(atPath: output.path) {
+        // 双击解压到同名文件夹时，即使沙盒临时可写也先让用户选择位置。
+        // 显式记住的原目录仍可直接使用。手动任务、右键和「当前位置」沿用原规则。
+        let chooseOnOpen = documentOpen == .folder && destination == nil &&
+            !(canRemember && sourceAccess(source) != nil)
+        if chooseOnOpen || (destination == nil && location == "choose") || !fm.isWritableFile(atPath: output.path) {
             guard let dir = try chooseFolder(output, source: false, canRemember: canRemember) else { return nil }
             guard fm.isWritableFile(atPath: dir.path) else { throw SettingsError("保存位置不可写，请选择其他目录。") }
             output = dir
@@ -573,6 +583,10 @@ final class ArchiveModel: ObservableObject {
     }
 
     func start() {
+        start(documentOpen: nil)
+    }
+
+    private func start(documentOpen: ArchiveOpenMode?) {
         guard !queue.upgrading else { error = ArchiveQueue.upgradeMessage; return }
         error = ""
         do {
@@ -586,11 +600,11 @@ final class ArchiveModel: ObservableObject {
                 let parent = file.deletingLastPathComponent()
                 guard seen.insert(parent.path).inserted, let files = groups[parent.path] else { continue }
                 let source = groups.count == 1 ? sourceDirectory ?? parent : parent
-                guard let output = try outputFolder(source, files: files) else { return }
+                guard let output = try outputFolder(source, files: files, documentOpen: documentOpen) else { return }
                 let granted = sourceAccess(source)
                 pending += makeJobs(for: files, in: output).map { ($0, granted) }
             }
-            try queue.enqueueBatch(pending)
+            try queue.enqueueBatch(pending, backgroundOpen: documentOpen != nil)
             reset()
             submitted = UUID()
         } catch { self.error = error.localizedDescription }

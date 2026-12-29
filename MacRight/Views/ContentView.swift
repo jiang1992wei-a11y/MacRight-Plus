@@ -137,23 +137,22 @@ enum Page: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @ObservedObject var archive: ArchiveModel
     @StateObject private var store = MenuStore()
-    @StateObject private var inbox = ArchiveFileInbox()
-    @StateObject private var dropReader = ArchiveDropReader()
+    @ObservedObject var dropReader: ArchiveDropReader
     @State private var dropTarget = false
-    @AppStorage(ArchiveOpenMode.preferenceKey) private var openMode = ArchiveOpenMode.folder
     @Environment(\.scenePhase) private var phase
     @State private var enabled = false
-    @State private var page = Page.menu
+    @Binding var page: Page
     @State private var editing: MenuEntry?
     @State private var reset = false
-    @State private var preview = true
+    @State private var preview = false
+    @State private var expandedGroups: Set<String> = ["archives"]
     @AppStorage("appearance") private var appearance = "system"
 
     var body: some View {
         HStack(spacing: 0) {
             sidebar
             Divider()
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: page == .menu ? 14 : 18) {
                 if page != .about { heading.disabled(store.locked) }
                 if store.locked && page != .backups {
                     Button("配置异常，前往配置管理") { page = .backups }
@@ -162,7 +161,7 @@ struct ContentView: View {
                 }
                 switch page {
                 case .menu:
-                    MenuWorkspace(editing: $editing, preview: $preview)
+                    MenuWorkspace(editing: $editing, preview: $preview, expanded: $expandedGroups)
                         .environmentObject(store).disabled(store.locked)
                 case .backups: BackupView().environmentObject(store)
                 case .archives, .images: ArchiveView(model: archive)
@@ -180,7 +179,7 @@ struct ContentView: View {
                         .environmentObject(store).disabled(store.locked)
                 }
             }
-            .padding(20)
+            .padding(page == .menu ? 16 : 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Color(nsColor: .windowBackgroundColor))
         }
@@ -216,7 +215,6 @@ struct ContentView: View {
         .onAppear {
             refreshStatus()
             if store.busy == nil { archive.configure(store.config.archive) }
-            if archive.queue.activeCount > 0 { page = .tasks }
         }
         .onChange(of: store.config.archive) { prefs in archive.configure(prefs) }
         .onChange(of: store.config.archive.notify) { enabled in
@@ -224,30 +222,6 @@ struct ContentView: View {
         }
         .onChange(of: archive.submitted) { _ in page = .tasks }
         .onReceive(archive.queue.$upgrading.removeDuplicates()) { if $0 { page = .tasks } }
-        .onReceive(archive.queue.taskCenterRequests.filter { $0 }) { _ in
-            page = .tasks
-            archive.queue.taskCenterRequests.send(false)
-        }
-        .onOpenURL { url in
-            dropReader.cancel()
-            if url.scheme == ArchiveRequest.scheme {
-                // 保留访达扩展的单次交接校验，右键命令不等待双击合并窗口。
-                archive.receive(url)
-                page = archive.mode.image ? .images : .archives
-                refreshStatus()
-            } else if url.isFileURL {
-                inbox.receive(url) { files in
-                    do {
-                        // 冷启动时设置页可能仍在异步读取配置。
-                        archive.configure(try Preferences.shared.menuConfiguration().archive)
-                        let prior = archive.submitted
-                        archive.openFiles(files, mode: openMode)
-                        if prior != archive.submitted { page = .tasks }
-                        else { page = archive.mode.image ? .images : .archives }
-                    } catch { archive.notice = error.localizedDescription }
-                }
-            }
-        }
         .onChange(of: page) { if $0 != .archives && $0 != .images { archive.clearPasswords() } }
         .onDisappear { dropReader.cancel(); archive.clearPasswords() }
         .alert("压缩与解压", isPresented: Binding(get: { archive.notice != nil },
@@ -348,9 +322,13 @@ struct ContentView: View {
 
     private var heading: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(page.rawValue).font(.system(size: 23, weight: .bold))
-                Text(page.hint).font(.callout).foregroundStyle(.secondary)
+            if page == .menu {
+                Text(page.rawValue).font(.title.bold())
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(page.rawValue).font(.system(size: 23, weight: .bold))
+                    Text(page.hint).font(.callout).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             switch page {
@@ -359,7 +337,7 @@ struct ContentView: View {
                     .disabled(!store.canUndo).help("撤销上次修改").accessibilityLabel("撤销")
                     .keyboardShortcut("z", modifiers: .command)
                 Button { preview.toggle() } label: {
-                    Label(preview ? "收起预览" : "实时预览", systemImage: "sidebar.right")
+                    Label(preview ? "收起预览" : "访达预览", systemImage: "sidebar.right")
                 }
                 Button { editing = MenuEntry(kind: .group, title: "", submenu: true) } label: {
                     Label("新建分组", systemImage: "plus")
@@ -425,28 +403,6 @@ struct ContentView: View {
                 }
             }.buttonStyle(.link)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-// SwiftUI 为每个文档分发一次 onOpenURL。合并同一批访达选择，在授权面板关闭后再处理下一批。
-@MainActor
-private final class ArchiveFileInbox: ObservableObject {
-    private var pending: [URL] = []
-    private var draining = false
-
-    func receive(_ url: URL, deliver: @escaping @MainActor ([URL]) -> Void) {
-        pending.append(url)
-        guard !draining else { return }
-        draining = true
-        Task { @MainActor in
-            defer { draining = false }
-            while !pending.isEmpty {
-                try? await Task.sleep(nanoseconds: 65_000_000)
-                let files = pending
-                pending.removeAll()
-                deliver(files)
-            }
-        }
     }
 }
 

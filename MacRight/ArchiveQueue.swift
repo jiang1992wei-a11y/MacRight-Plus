@@ -122,13 +122,15 @@ final class ArchiveQueue: ObservableObject {
     // 历史可由用户随时清空。批次独立持有计数和按提交顺序排列的结果，直到最后一个任务结束。
     private final class Batch {
         let id = UUID()
+        let backgroundOpen: Bool
         var remaining: Int
         var results: [[URL]]
         var successes = 0
         var failures = 0
         var cancellations = 0
 
-        init(count: Int) {
+        init(count: Int, backgroundOpen: Bool = false) {
+            self.backgroundOpen = backgroundOpen
             remaining = count
             results = Array(repeating: [], count: count)
         }
@@ -180,8 +182,8 @@ final class ArchiveQueue: ObservableObject {
     @Published private(set) var limit = 2
     @Published private(set) var activeCount = 0
     @Published private(set) var upgrading = false
-    // 主窗口关闭时保留一次打开请求。进度更新不通过此通道触发主窗口刷新。
-    let taskCenterRequests = CurrentValueSubject<Bool, Never>(false)
+    // 只有用户主动查看任务、后台解压需要密码或失败时才唤起主窗口。
+    let taskCenterRequests = PassthroughSubject<Void, Never>()
     private var work: [UUID: Work] = [:]
     private var retries: [UUID: ArchiveJob] = [:]
     private var completedOrder: [UUID] = []
@@ -215,13 +217,13 @@ final class ArchiveQueue: ObservableObject {
         try enqueueBatch(jobs.map { ($0, access) })
     }
 
-    func enqueueBatch(_ submissions: [(ArchiveJob, ArchiveDirectoryAccess?)]) throws {
+    func enqueueBatch(_ submissions: [(ArchiveJob, ArchiveDirectoryAccess?)], backgroundOpen: Bool = false) throws {
         guard !upgrading else { throw SettingsError(Self.upgradeMessage) }
         guard !submissions.isEmpty, onStop == nil else { throw SettingsError("没有可提交的任务。") }
         guard let executable, FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw SettingsError("压缩引擎缺失，请重新安装 MacRight+。")
         }
-        let batch = Batch(count: submissions.count)
+        let batch = Batch(count: submissions.count, backgroundOpen: backgroundOpen)
         let added = submissions.enumerated().map { position, submission -> ArchiveTask in
             let (job, access) = submission
             let id = UUID()
@@ -375,6 +377,7 @@ final class ArchiveQueue: ObservableObject {
             }
             tasks[i].phase = .password
             tasks[i].error = item.attemptedPassword ? "密码不正确或文件损坏，请重试。" : ""
+            if item.batch.backgroundOpen { taskCenterRequests.send() }
             schedule()
             return
         case .failure(ArchiveFailure.cancelled):
@@ -385,6 +388,7 @@ final class ArchiveQueue: ObservableObject {
             } else {
                 tasks[i].phase = .failed
                 tasks[i].error = failure.localizedDescription
+                if item.batch.backgroundOpen { taskCenterRequests.send() }
             }
         }
         finish(i)

@@ -575,6 +575,86 @@ func phaseFive() throws {
 }
 try phaseFive()
 
+func menuOverviewTests() throws {
+    var config = Configuration()
+    func overview(_ query: String = "", _ filter: MenuFilter = .all, open: Set<String> = []) -> MenuOverview {
+        MenuOverview(config: config, expanded: open, query: query, filter: filter)
+    }
+    let initial = overview()
+    require(initial.sections.map(\.id) == ["copy"] + config.groups.map(\.id))
+    require(initial.sections.first?.group == nil && initial.visibleIDs == ["copy", "newFolder"])
+    require(initial.total == 32 && initial.enabledCount == initial.total)
+    require(initial.sections.flatMap(\.items) == config.orderedMenu.filter { $0.kind != .group })
+    require(overview(open: ["files"]).visibleIDs == initial.visibleIDs.union(config.children("files").map(\.id)))
+    for type in FileType.allCases {
+        require(config.entry(type.rawValue)?.editorSuffix == "." + type.fileExtension)
+    }
+    require(config.entry("custom")?.editorSuffix == "" && config.entry("newFolder")?.editorSuffix == "")
+    require(config.entry("docx")?.editorTitle == "Word 文档")
+    require(config.entry("docx")?.title == "新建 Word 文档")
+    require(overview(" .DoCx ").visibleIDs == ["docx"])
+    require(overview(".txt").visibleIDs == ["txt"])
+    require(overview("archive.convert").visibleIDs == ["archive.convert"])
+    require(overview("新建文件").visibleIDs == Set(config.children("files").map(\.id)))
+    require(overview("同级").sections.map(\.id) == ["copy"])
+    require(overview("同级").visibleIDs == ["newFolder"])
+    require(overview("没有匹配的项目").sections.isEmpty)
+
+    let empty = MenuEntry(kind: .group, title: "空白分组")
+    config.put(empty)
+    require(overview().sections.last?.total == 0)
+    require(overview("空白分组").sections.first?.expanded == true)
+    let template = MenuEntry(kind: .template, title: "新建周报", parent: "files", filename: "本周报告.rtf",
+                             attachment: UUID(), extensions: ["tar.gz"])
+    let app = MenuEntry(kind: .application, title: "自定义应用", parent: "tools", bundleID: "invalid.not-installed")
+    config.put(template)
+    config.put(app)
+    require(template.editorTitle == template.title && template.editorSuffix == ".rtf")
+    require(overview("本周报告").visibleIDs == [template.id])
+    require(overview(".TAR.GZ").visibleIDs == [template.id])
+    require(overview("NOT-installed", .enabled).visibleIDs == [app.id])
+    var text = config.entry("txt")!
+    text.title = "新建笔记"
+    text.enabled = false
+    config.put(text)
+    require(text.editorTitle == text.title)
+    require(overview("文件", .disabled).visibleIDs == ["txt"])
+    var group = config.entry("files")!
+    group.enabled = false
+    config.put(group)
+    let before = config
+    let off = overview("", .disabled)
+    require(off.sections.map(\.id) == ["files"] && off.sections[0].expanded)
+    require(off.sections[0].enabledCount == 0 && off.sections[0].total == config.children("files").count)
+    require(off.visibleIDs == Set(config.children("files").map(\.id)))
+    require(off.enabledCount + off.visibleIDs.count == off.total)
+    require(overview("新建文件", .enabled).sections.isEmpty)
+    require(overview().visibleIDs == initial.visibleIDs && config == before)
+    group.enabled = true
+    config.put(group)
+    require(overview("", .disabled).visibleIDs == ["txt"])
+    print("PASS: menu overview counts, temporary expansion, status and suffix filters, custom titles and missing apps")
+
+    config.moveMenu(["md", "sh"], into: "", before: "archives")
+    config.moveMenu(["idea"], into: "")
+    require(overview().sections.filter { $0.group == nil }.map(\.id) == ["copy", "md", "idea"])
+    require(overview().visibleIDs == ["copy", "newFolder", "md", "sh", "idea"])
+    require(config.entry("md")?.editorTitle == "新建 Markdown 文件")
+    config.moveMenu(overview(".md").visibleIDs, into: "tools")
+    require(overview().sections.filter { $0.group == nil }.map(\.id) == ["copy", "sh", "idea"])
+    require(overview().sections.flatMap(\.items) == config.orderedMenu.filter { $0.kind != .group })
+    for group in config.groups { config.remove(group) }
+    try config.validate()
+    let flat = overview()
+    require(flat.sections.count == 1 && flat.visibleIDs.count == flat.total)
+    require(flat.sections.first?.items == config.entries)
+    config.restoreLayout()
+    require(overview().sections.count == initial.sections.count)
+    require(overview().visibleIDs == initial.visibleIDs)
+    print("PASS: menu overview retains top-level order, independent command runs, moves, deleted groups and restored layout")
+}
+try menuOverviewTests()
+
 // 在全新缓存上触发首次菜单，不能依赖主程序运行或资源队列先完成。
 func menuCacheTests() throws {
     let folder = root.appendingPathComponent("cold-menu")

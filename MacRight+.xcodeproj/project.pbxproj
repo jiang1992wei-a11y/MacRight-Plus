@@ -46,6 +46,8 @@
 		527E8837C0974483FE0D3E61 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DDF1638072271E7B5E5B9A3 /* ContentView.swift */; };
 		DC8888888888888888888881 /* BackupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC8888888888888888888880 /* BackupView.swift */; };
 		DE8888888888888888888881 /* MenuWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE8888888888888888888880 /* MenuWorkspace.swift */; };
+		161000000000000000000011 /* MenuOverview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 161000000000000000000001 /* MenuOverview.swift */; };
+		161000000000000000000012 /* MenuPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 161000000000000000000002 /* MenuPreview.swift */; };
 		E766220A90ACD294ED1E6E0B /* Preferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 031156A4E24F8D73AB2230D6 /* Preferences.swift */; };
 		DB8888888888888888888882 /* Backup.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB8888888888888888888880 /* Backup.swift */; };
 		DF8888888888888888888882 /* MenuPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF8888888888888888888880 /* MenuPresentation.swift */; };
@@ -115,6 +117,8 @@
 		6DDF1638072271E7B5E5B9A3 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		DC8888888888888888888880 /* BackupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupView.swift; sourceTree = "<group>"; };
 		DE8888888888888888888880 /* MenuWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuWorkspace.swift; sourceTree = "<group>"; };
+		161000000000000000000001 /* MenuOverview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuOverview.swift; sourceTree = "<group>"; };
+		161000000000000000000002 /* MenuPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuPreview.swift; sourceTree = "<group>"; };
 		9C7368633F7852A505D8DA1E /* FinderSyncExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = FinderSyncExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C5C921E55AA255723ECF14A3 /* FinderSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderSync.swift; sourceTree = "<group>"; };
 		A3D5CF08F2EC4A6DA67C893B /* MenuCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuCache.swift; sourceTree = "<group>"; };
@@ -178,6 +182,7 @@
 				150000000000000000000004 /* DiskImageClient.swift */,
 				150000000000000000000005 /* DiskImageEngine.swift */,
 				150000000000000000000006 /* MountedContents.swift */,
+				161000000000000000000001 /* MenuOverview.swift */,
 				FCFFCB1E0901CD532913F4E8 /* Views */,
 			);
 			path = MacRight;
@@ -220,6 +225,7 @@
 				6DDF1638072271E7B5E5B9A3 /* ContentView.swift */,
 				DC8888888888888888888880 /* BackupView.swift */,
 				DE8888888888888888888880 /* MenuWorkspace.swift */,
+				161000000000000000000002 /* MenuPreview.swift */,
 				C96F54CAFBF9218035FECCCA /* SettingsView.swift */,
 				130000000000000000000005 /* ArchiveView.swift */,
 				140000000000000000000002 /* ArchiveTasksView.swift */,
@@ -362,6 +368,8 @@
 				527E8837C0974483FE0D3E61 /* ContentView.swift in Sources */,
 				DC8888888888888888888881 /* BackupView.swift in Sources */,
 				DE8888888888888888888881 /* MenuWorkspace.swift in Sources */,
+				161000000000000000000011 /* MenuOverview.swift in Sources */,
+				161000000000000000000012 /* MenuPreview.swift in Sources */,
 				2FE3F4D22B670CD5C9DCD214 /* MacRightApp.swift in Sources */,
 				3413CBC79714FF9D3294B5DE /* Preferences.swift in Sources */,
 				DB8888888888888888888881 /* Backup.swift in Sources */,

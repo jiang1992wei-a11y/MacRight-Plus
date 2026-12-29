@@ -52,7 +52,7 @@ Saving menu or archive preferences upgrades older configurations to schema v6. E
 
 In Archive Preferences, enable individual types or choose **全部关联** to associate all ten archive types. macOS may ask for confirmation for each type. DMG and ISO are separate opt-ins. **恢复原有默认应用** restores recorded handlers only for types that still open in MacRight+.
 
-Double-clicking an archive extracts to a matching folder by default. You can also extract in place, preview the contents or review the extraction options each time. Finder context menu commands keep their own behavior. When prompted, you may grant access to the source folder and optionally remember it for later launches. Clear saved folder access in Archive Preferences.
+By default, double-clicking an archive opens the destination picker directly. Confirm to extract into a matching folder in the background, or cancel to skip the job. A remembered source folder can be used automatically when saving beside the archive. The task center opens if a password is needed or extraction fails. You can also extract in place, preview the contents or review the extraction options each time. Finder context menu commands keep their own behavior. Clear saved folder access in Archive Preferences.
 
 TAR.GZ, TAR.BZ2 and TAR.XZ share system file types with GZ, BZ2 and XZ respectively. MacRight+ handles both TAR archives and single compressed files. Use the context menu or file picker for the first part of a split archive. The app does not claim the generic `.001` extension.
 
@@ -130,7 +130,7 @@ Created files use auto-incrementing names to avoid conflicts:
 
 Open MacRight+ to customize Finder. Changes apply the next time you open a context menu.
 
-- **Menu** — Toggle visibility, drag siblings or use the arrows to reorder them. Use the pencil to rename an entry or assign it to a group. Names must be unique.
+- **Menu** — Click group headings to expand or collapse them. Counts show enabled items out of the group total. Click an item name to edit it or use the ellipsis menu to rename, reorder or move it. Names must be unique.
 - **Groups** — Choose inline sections or one level of submenus. Removing a group moves its entries to the top level.
 - **Templates** — Enter a menu title and filename, then type text or import a local file. The app stores a copy, including binary content.
 - **Applications** — Choose an installed app to open the selected item or its containing folder. Removing an entry leaves the app installed.
@@ -138,9 +138,9 @@ Open MacRight+ to customize Finder. Changes apply the next time you open a conte
 
 ## Menu workspace
 
-Drag a handle onto a group to move an item or onto the bottom target to return it to the top level. Double-click a title to rename. Search, collapse groups, enable or move selected items in bulk and undo recent edits. The preview uses the same six selection contexts and filename rules as Finder. All selected files must match the configured extensions. Group filters also apply to children.
+Drag a group icon or an item handle to reorder. Drop an item on a group heading to move it into the group or on the bottom target to return it to the top level. Searching and filtering by state temporarily expand matching groups and suspend reordering. Batch actions affect visible selections only. Collapsing a group leaves Finder unchanged. Disabling a group preserves individual switches.
 
-Use the pencil to change visibility or choose an icon. Installed applications use their own icons by default. Imported thumbnails are embedded in configuration backups. General settings include System, Light and Dark appearance.
+Open Finder Preview to try sample files, archives, disk images or custom filenames. It uses the same six selection contexts and filename rules as Finder. All selected files must match the configured extensions. Group filters also apply to children. Use the item or group editor to change visibility or choose an icon. Installed applications use their own icons by default. Imported thumbnails are embedded in configuration backups. General settings include System, Light and Dark appearance.
 
 ## Backup and recovery
 

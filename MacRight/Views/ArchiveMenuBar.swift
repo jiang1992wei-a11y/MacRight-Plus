@@ -46,7 +46,6 @@ private struct ArchiveMenuLabel: View {
 @MainActor
 private struct ArchiveMenuPanel: View {
     @ObservedObject var queue: ArchiveQueue
-    @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -63,9 +62,7 @@ private struct ArchiveMenuPanel: View {
                 Spacer()
                 Button("打开任务中心") {
                     dismiss()
-                    queue.taskCenterRequests.send(true)
-                    openWindow(id: "main")
-                    NSApp.activate(ignoringOtherApps: true)
+                    queue.taskCenterRequests.send()
                 }
             }
             Divider()

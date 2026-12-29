@@ -165,7 +165,12 @@ struct ArchiveQueueTests {
         var reveals = [[URL]]()
         let grants = ArchiveFolderGrants(defaults: nil)
         let queue = ArchiveQueue(executable: tool, grants: grants) { reveals.append($0) }
-        let model = ArchiveModel(queue: queue, browser: ArchiveBrowser(executable: tool), grants: grants)
+        var promptsForOpen = [URL]()
+        let model = ArchiveModel(queue: queue, browser: ArchiveBrowser(executable: tool), grants: grants) { folder, source, _ in
+            precondition(!source)
+            promptsForOpen.append(folder)
+            return (folder, false)
+        }
         let first = dest.appendingPathComponent("原目录", isDirectory: true)
         let second = dest.appendingPathComponent("另一处", isDirectory: true)
         for url in [first, second] { try fm.createDirectory(at: url, withIntermediateDirectories: false) }
@@ -190,7 +195,13 @@ struct ArchiveQueueTests {
         precondition(model.mode == .unpack && model.notice != nil && queue.tasks.isEmpty)
         let multiple = try model.makeJobs(in: dest)
         precondition(multiple.map(\.name) == ["压缩.文档", "副本"])
+        precondition(promptsForOpen.isEmpty)
+        precondition(ArchiveOpenMode.ask.usesMainWindow(for: [archive]))
+        precondition(ArchiveOpenMode.preview.usesMainWindow(for: [archive]))
+        precondition(!ArchiveOpenMode.folder.usesMainWindow(for: [archive, other]))
+        precondition(!ArchiveOpenMode.here.usesMainWindow(for: [archive]))
         model.openFiles([archive, other], mode: .folder)
+        precondition(promptsForOpen.map(\.path) == [first.path, second.path])
         try await waitFor("跨目录批量解压") { queue.activeCount == 0 }
         precondition(queue.tasks.count == 2 && queue.tasks.allSatisfy { $0.phase == .finished })
         let outputs = Set(queue.tasks.flatMap(\.results).map(\.path))
@@ -201,6 +212,7 @@ struct ArchiveQueueTests {
         prefs.location = "choose"
         model.configure(prefs)
         model.openFiles([other], mode: .here)
+        precondition(promptsForOpen.count == 2)
         try await waitFor("忽略自选位置，解压到原处") { queue.activeCount == 0 }
         let direct = second.appendingPathComponent(file.lastPathComponent)
         precondition(queue.tasks.first?.results.first?.path == direct.path)
@@ -232,6 +244,7 @@ struct ArchiveQueueTests {
         }
         for suffix in ["dmg", "iso"] {
             let image = first.appendingPathComponent("映像.\(suffix)")
+            precondition(ArchiveOpenMode.folder.usesMainWindow(for: [image]))
             try Data().write(to: image)
             form.openFiles([image], mode: .here)
             precondition(form.mode == .browseImage && form.inputs == [image] && queue.tasks.isEmpty)
@@ -289,6 +302,49 @@ struct ArchiveQueueTests {
         declined.openFiles([other], mode: .folder)
         precondition(queue.tasks.isEmpty && declined.inputs == [other])
         print("PASS: stale picker result and cancellation cannot submit jobs or remember a different folder")
+    }
+
+    static func testDirectOpen(tool: URL, secure: URL, plain: URL, dest: URL) async throws {
+        let fm = FileManager.default
+        let root = dest.appendingPathComponent("后台解压")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let zip = root.appendingPathComponent("直接打开." + plain.pathExtension)
+        try fm.copyItem(at: plain, to: zip)
+        let broken = root.appendingPathComponent("损坏.zip")
+        try Data("damaged".utf8).write(to: broken)
+        let grants = ArchiveFolderGrants(defaults: nil)
+        let queue = ArchiveQueue(executable: tool, grants: grants) { _ in }
+        var attention = 0
+        let token = queue.taskCenterRequests.sink { attention += 1 }
+        defer { token.cancel() }
+        var prompts = 0
+        var cancel = true
+        func open(_ file: URL) {
+            let form = ArchiveModel(queue: queue, grants: grants) { folder, source, _ in
+                precondition(!source)
+                prompts += 1
+                return cancel ? nil : (folder, false)
+            }
+            form.openFiles([file], mode: .folder)
+        }
+        open(zip)
+        precondition(prompts == 1 && queue.tasks.isEmpty && attention == 0)
+        cancel = false
+        try grants.remember(root, for: root)
+        open(zip)
+        try await waitFor("记住目录后后台解压") { queue.activeCount == 0 }
+        precondition(prompts == 1 && attention == 0 && queue.tasks.first?.phase == .finished)
+        grants.clear()
+        open(broken)
+        try await waitFor("后台解压错误可见") { queue.activeCount == 0 }
+        precondition(prompts == 2 && attention == 1 && queue.tasks.first?.phase == .failed)
+        open(secure)
+        try await waitFor("后台解压密码请求") { queue.tasks.first?.phase == .password }
+        precondition(prompts == 3 && attention == 2)
+        queue.cancel(queue.tasks[0].id)
+        try await waitFor("取消密码输入") { queue.activeCount == 0 }
+        precondition(attention == 2)
+        print("PASS: direct open picker, cancellation, remembered folder, background completion, password and failure routing")
     }
 
     static func testBatchLifetime(tool: URL, secure: URL, plain: URL, dest: URL) async throws {
@@ -571,6 +627,7 @@ struct ArchiveQueueTests {
 
         try await testArchiveModes(tool: tool, files: originals, dest: dest)
         try await testOpenFiles(tool: tool, file: originals[0], dest: dest)
+        try await testDirectOpen(tool: tool, secure: protected[0], plain: unpack[0], dest: dest)
         try await testBatchLifetime(tool: tool, secure: protected[0], plain: unpack[0], dest: dest)
         try await testBulkControls(tool: tool, secure: protected[0], plain: unpack[0], dest: dest)
         try await testBulkRetry(tool: tool, file: originals[0], dest: dest)

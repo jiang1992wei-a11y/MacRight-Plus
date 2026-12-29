@@ -1,7 +1,6 @@
 import SwiftUI
 
 extension ArchiveOpenMode {
-    static let preferenceKey = "archiveDoubleClickAction"
     var title: String {
         switch self {
         case .folder: return "直接解压到同名文件夹"
@@ -29,7 +28,7 @@ struct ArchiveOpeningView: View {
                 ForEach(ArchiveOpenMode.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             if action == .folder {
-                Text("使用默认保存位置，沿用智能解压和重名保护。加密包会提示输入密码。")
+                Text("双击后直接选择保存位置，已记住的原目录可自动使用。解压在后台进行，需要密码或出错时会打开任务中心。")
                     .font(.callout).foregroundStyle(.secondary)
             } else if action == .here {
                 Text("直接提取到压缩包所在目录，已有文件会保留。")

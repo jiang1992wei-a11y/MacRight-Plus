@@ -74,7 +74,7 @@ if [[ "${1:-}" == --test ]]; then
   trap 'rm -rf "$TEST_DIR"' EXIT
   cp -R "$PROJECT_DIR/FinderSyncExtension/Resources/Templates" "$TEST_DIR/"
   swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/Shared/Constants.swift" "$PROJECT_DIR/Shared/Preferences.swift" "$PROJECT_DIR/Shared/Backup.swift" "$PROJECT_DIR/Shared/MenuPresentation.swift" "$PROJECT_DIR/Shared/ArchiveRequest.swift" "$PROJECT_DIR/FinderSyncExtension/MenuCache.swift" "$PROJECT_DIR/FinderSyncExtension/Actions/FileCreator.swift" \
-    "$PROJECT_DIR/Tests/main.swift" -o "$TEST_DIR/test"
+    "$PROJECT_DIR/MacRight/MenuOverview.swift" "$PROJECT_DIR/Tests/main.swift" -o "$TEST_DIR/test"
   "$TEST_DIR/test" "$TEST_DIR" "$PROJECT_DIR"
   /bin/bash "$PROJECT_DIR/Scripts/embed-7zip.sh" "$TEST_DIR/Contents" --test
   swiftc "${SWIFT_FLAGS[@]}" "$PROJECT_DIR/Shared/ArchiveScratch.swift" "$PROJECT_DIR/MacRight/ArchiveTypes.swift" "$PROJECT_DIR/MacRight/ArchiveEngine.swift" \
@@ -146,6 +146,8 @@ HOST_SOURCES=(
   "$PROJECT_DIR/MacRight/MacRightApp.swift"
   "$PROJECT_DIR/MacRight/Views/ContentView.swift"
   "$PROJECT_DIR/MacRight/Views/BackupView.swift"
+  "$PROJECT_DIR/MacRight/MenuOverview.swift"
+  "$PROJECT_DIR/MacRight/Views/MenuPreview.swift"
   "$PROJECT_DIR/MacRight/Views/MenuWorkspace.swift"
   "$PROJECT_DIR/MacRight/Views/SettingsView.swift"
 )

@@ -173,8 +173,11 @@ struct EntryEditor: View {
                 TextField("菜单名称", text: $entry.title).labelsHidden()
             }
             if entry.kind == .group {
-                Toggle("使用子菜单", isOn: $entry.submenu)
-                Text("关闭后组内项目会平铺在一级菜单中，组与组之间以横线分隔。")
+                Picker("访达显示方式", selection: $entry.submenu) {
+                    Text("直接显示").tag(false)
+                    Text("收入子菜单").tag(true)
+                }.pickerStyle(.segmented)
+                Text("直接显示会把操作放在一级菜单，收入子菜单会按组名展开。多选时直接显示可用操作。")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 Picker("所属分组", selection: $entry.parent) {
