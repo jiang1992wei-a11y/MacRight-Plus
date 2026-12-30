@@ -13,6 +13,7 @@ final class ArchiveProgressPanel: NSObject, NSWindowDelegate {
     private var dismissal: Task<Void, Never>?
 
     var isVisible: Bool { panel?.isVisible == true }
+    var onHide: (() -> Void)?
 
     init(queue: ArchiveQueue) {
         self.queue = queue
@@ -98,6 +99,7 @@ final class ArchiveProgressPanel: NSObject, NSWindowDelegate {
         session.dismiss(model.rows)
         panel?.orderOut(nil)
         model.rows = []
+        onHide?()
     }
 }
 

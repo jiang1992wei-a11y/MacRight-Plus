@@ -44,9 +44,16 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     private var needsTasks = false
     private var pendingMain: Task<Void, Never>?
     private var progress: ArchiveProgressPanel?
+    private var temporaryRun = false
+    private var idleExit: Task<Void, Never>?
+    private var queueActivity: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         progress = ArchiveProgressPanel(queue: archive.queue)
+        progress?.onHide = { [weak self] in self?.scheduleIdleExit() }
+        queueActivity = archive.queue.$activeCount.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            self?.scheduleIdleExit()
+        }
         Task.detached(priority: .background) {
             _ = ArchiveScratch.shared.interrupted(cleanPrivate: true)
         }
@@ -103,6 +110,8 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     }
 
     func showMain(_ page: Page? = nil) {
+        temporaryRun = false
+        idleExit?.cancel()
         pendingMain?.cancel()
         pendingMain = nil
         // Info.plist 默认以 accessory 启动。仅在确实需要完整窗口时加入程序坞。
@@ -141,6 +150,7 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     func application(_ application: NSApplication, open urls: [URL]) {
         // 同一选择器还在等待确认时，再次打开同一批文件不应弹出第二个面板。
         guard !urls.isEmpty, !pending.contains(urls) else { return }
+        idleExit?.cancel()
         pendingMain?.cancel()
         pendingMain = nil
         pending.append(urls)
@@ -158,6 +168,7 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
         defer {
             opening = false
             if needsTasks { needsTasks = false; showMain(.tasks) }
+            scheduleIdleExit()
         }
         while let urls = pending.first {
             do { try openDocuments(urls) }
@@ -168,6 +179,8 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     }
 
     private func openDocuments(_ files: [URL]) throws {
+        // 仅由文件交接启动的会话自动退出，不能丢弃用户打开的编辑窗口。
+        if window == nil { temporaryRun = true }
         let input = try ArchiveInput(files)
         let direct = input.runsInBackground
         if direct {
@@ -186,6 +199,29 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
         } else {
             let form: Page = model.mode.image ? .images : .archives
             showMain(prior != model.submitted ? .tasks : form)
+        }
+    }
+
+    private var canExitWhenIdle: Bool {
+        temporaryRun && window == nil && pending.isEmpty && !opening && !needsTasks &&
+        archive.queue.activeCount == 0 && !archive.queue.upgrading && waiting == nil &&
+        progress?.isVisible != true
+    }
+
+    private func scheduleIdleExit() {
+        idleExit?.cancel()
+        guard canExitWhenIdle else { return }
+        // 等待浮窗更新、系统选择器关闭和紧接着到达的打开请求。
+        idleExit = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 350_000_000) }
+                catch { return }
+                guard let self, self.canExitWhenIdle else { return }
+                if self.pendingMain != nil || NSApp.modalWindow != nil ||
+                    ArchiveDragTransfers.shared.activeCount > 0 { continue }
+                NSApp.terminate(nil)
+                return
+            }
         }
     }
 

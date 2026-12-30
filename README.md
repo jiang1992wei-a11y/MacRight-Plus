@@ -47,6 +47,7 @@ Saving menu or archive preferences upgrades older configurations to schema v6. E
 - Search across paths and replace, extend or reduce your selection using the matches. Drag a row handle or **拖出所选** to Finder. Each drag accepts up to 256 separate items. Descendants inside selected folders do not count toward that limit. Use **提取所选项目** for larger selections.
 - Pause, resume, cancel or retry failed jobs in the task center. Image creation can be paused only while queued. Confirm cancellation and retries, then enter any required passwords separately.
 - While MacRight+ is running, click its menu bar icon to manage tasks, open settings or quit. Enable progress text next to the icon under Archive Preferences → Tasks.
+- Direct extraction and Finder quick compression run temporarily when the main window is closed. After you cancel the destination picker or the last task ends and the panel closes, MacRight+ quits and its menu bar icon disappears. Open settings or the task center to keep the app running.
 
 ## Default apps and double-click extraction
 
