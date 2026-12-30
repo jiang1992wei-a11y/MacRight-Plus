@@ -28,7 +28,7 @@ struct ArchiveOpeningView: View {
                 ForEach(ArchiveOpenMode.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             if action == .folder {
-                Text("双击后直接选择保存位置，已记住的原目录可自动使用。解压在后台进行，需要密码或出错时会打开任务中心。")
+                Text("双击后直接选择本次保存位置。解压在后台进行，需要密码或出错时会打开任务中心。")
                     .font(.callout).foregroundStyle(.secondary)
             } else if action == .here {
                 Text("直接提取到压缩包所在目录，已有文件会保留。")

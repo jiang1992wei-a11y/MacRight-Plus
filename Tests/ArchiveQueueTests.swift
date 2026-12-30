@@ -332,19 +332,44 @@ struct ArchiveQueueTests {
         cancel = false
         try grants.remember(root, for: root)
         open(zip)
-        try await waitFor("记住目录后后台解压") { queue.activeCount == 0 }
-        precondition(prompts == 1 && attention == 0 && queue.tasks.first?.phase == .finished)
+        try await waitFor("记住目录后仍先选择位置") { queue.activeCount == 0 }
+        precondition(prompts == 2 && attention == 0 && queue.tasks.first?.phase == .finished)
         grants.clear()
         open(broken)
         try await waitFor("后台解压错误可见") { queue.activeCount == 0 }
-        precondition(prompts == 2 && attention == 1 && queue.tasks.first?.phase == .failed)
+        precondition(prompts == 3 && attention == 1 && queue.tasks.first?.phase == .failed)
         open(secure)
         try await waitFor("后台解压密码请求") { queue.tasks.first?.phase == .password }
-        precondition(prompts == 3 && attention == 2)
+        precondition(prompts == 4 && attention == 2)
         queue.cancel(queue.tasks[0].id)
         try await waitFor("取消密码输入") { queue.activeCount == 0 }
         precondition(attention == 2)
         print("PASS: direct open picker, cancellation, remembered folder, background completion, password and failure routing")
+
+        let store = Preferences(root: root.appendingPathComponent("交接"))
+        for action in [ArchiveAction.extract, .here, .unpack, .preview, .test, .convert] {
+            let (link, record) = try ArchiveRequest.stage(action: action, urls: [zip], store: store)
+            let input = try ArchiveInput([link], store: store)
+            precondition(input.isDirectExtraction == (action == .extract || action == .here))
+            precondition(!fm.fileExists(atPath: record.path))
+            precondition((try? ArchiveInput([link], store: store)) == nil)
+            if action == .extract {
+                let prior = queue.tasks.map(\.id)
+                let cancelled = ArchiveModel(queue: queue, grants: grants) { directory, source, _ in
+                    precondition(!source && directory.standardizedFileURL.path == root.standardizedFileURL.path)
+                    prompts += 1
+                    return nil
+                }
+                cancelled.receive(input)
+                precondition(prompts == 5 && queue.tasks.map(\.id) == prior && attention == 2)
+            }
+        }
+        for mode in ArchiveOpenMode.allCases {
+            let input = ArchiveInput.documents([zip], mode)
+            precondition(input.isDirectExtraction == (mode == .folder || mode == .here))
+            precondition(!ArchiveInput.documents([root.appendingPathComponent("测试.dmg")], mode).isDirectExtraction)
+        }
+        print("PASS: direct Finder extraction picker, single-use handoff, cancellation and explicit window routes")
     }
 
     static func testBatchLifetime(tool: URL, secure: URL, plain: URL, dest: URL) async throws {

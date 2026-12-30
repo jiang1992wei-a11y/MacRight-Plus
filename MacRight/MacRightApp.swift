@@ -43,6 +43,7 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     private var opening = false
     private var pending = [[URL]]()
     private var needsTasks = false
+    private var pendingMain: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Task.detached(priority: .background) {
@@ -57,18 +58,51 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
         // AppKit 可能等应用激活后才投递打开文件事件，不能仅凭队列为空判断普通启动。
         let normalLaunch = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool ?? true
         if pending.isEmpty && normalLaunch {
-            showMain()
+            requestMain()
         } else {
             scheduleOpen()
         }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !opening && sender.modalWindow == nil { showMain() }
+        if !opening && sender.modalWindow == nil { requestMain() }
         return false
     }
 
+    // AppKit 可能先把已有窗口提到前面，再投递被挂起的打开文件事件。
+    // 直接点击窗口时保留焦点，其他激活先撤下窗口，等系统区分打开应用和打开文件。
+    func applicationWillBecomeActive(_ notification: Notification) {
+        guard let window, !window.isKeyWindow, !opening, NSApp.modalWindow == nil,
+              NSApp.currentEvent?.windowNumber != window.windowNumber,
+              NSEvent.pressedMouseButtons == 0, hideMain() else { return }
+        requestMain()
+    }
+
+    @discardableResult
+    private func hideMain() -> Bool {
+        guard let window, window.isVisible, !window.isMiniaturized,
+              window.attachedSheet == nil, !window.styleMask.contains(.fullScreen) else { return false }
+        let animation = window.animationBehavior
+        window.animationBehavior = .none
+        window.orderOut(nil)
+        window.animationBehavior = animation
+        return true
+    }
+
+    // 仅推迟隐式的主窗口请求。解压、右键交接、主动打开设置及密码提示都无需等待。
+    private func requestMain() {
+        pendingMain?.cancel()
+        pendingMain = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 200_000_000) }
+            catch { return }
+            guard let self, !self.opening, self.pending.isEmpty, NSApp.modalWindow == nil else { return }
+            self.showMain()
+        }
+    }
+
     func showMain(_ page: Page? = nil) {
+        pendingMain?.cancel()
+        pendingMain = nil
         if let page { navigation.page = page }
         else if window == nil { navigation.page = archive.queue.activeCount > 0 ? .tasks : .menu }
         if window == nil {
@@ -86,12 +120,13 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
             main.setFrameAutosaveName("MacRightMain")
             window = main
         }
-        NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func windowWillClose(_ notification: Notification) {
         guard let closed = notification.object as? NSWindow, closed === window else { return }
+        pendingMain?.cancel()
         navigation.dropReader.cancel()
         archive.clearPasswords()
         window = nil
@@ -99,7 +134,10 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
 
     // 同一打开事件中的文件作为一批处理，保留不同打开事件各自的目录授权。
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard !urls.isEmpty else { return }
+        // 同一选择器还在等待确认时，再次打开同一批文件不应弹出第二个面板。
+        guard !urls.isEmpty, !pending.contains(urls) else { return }
+        pendingMain?.cancel()
+        pendingMain = nil
         pending.append(urls)
         scheduleOpen()
     }
@@ -116,49 +154,30 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
             opening = false
             if needsTasks { needsTasks = false; showMain(.tasks) }
         }
-        while !pending.isEmpty {
-            let urls = pending.removeFirst()
-            if urls.count == 1, let link = urls.first, link.scheme == ArchiveRequest.scheme {
-                navigation.dropReader.cancel()
-                let prior = archive.submitted
-                archive.receive(link)
-                let form: Page = archive.mode.image ? .images : .archives
-                showMain(prior != archive.submitted ? .tasks : form)
-            } else {
-                openDocuments(urls)
-            }
+        while let urls = pending.first {
+            do { try openDocuments(urls) }
+            catch { showError(error.localizedDescription) }
+            // runModal 的嵌套事件循环会收到新的打开请求，处理结束后才释放当前批次。
+            pending.removeFirst()
         }
     }
 
-    private func openDocuments(_ files: [URL]) {
-        let mode = UserDefaults.standard.string(forKey: ArchiveOpenMode.preferenceKey)
-            .flatMap(ArchiveOpenMode.init(rawValue:)) ?? .folder
-        do {
-            let prefs = try Preferences.shared.menuConfiguration().archive
-            if mode.usesMainWindow(for: files) {
-                navigation.dropReader.cancel()
-                archive.configure(prefs)
-                archive.openFiles(files, mode: mode)
-                showMain(archive.mode.image ? .images : .archives)
-                return
-            }
-
-            // 临时表单共享应用级队列，不改变窗口里正在编辑的任务。
-            let direct = ArchiveModel(queue: archive.queue)
-            direct.configure(prefs)
-            // 访达唤醒已运行的程序时，避免设置页被一起带到选择面板下面。
-            // 仅暂时移走原有普通窗口，保留最小化、全屏和正在编辑的表单。
-            let existing = window.flatMap { candidate in
-                candidate.isVisible && !candidate.isMiniaturized && candidate.attachedSheet == nil &&
-                    !candidate.styleMask.contains(.fullScreen) ? candidate : nil
-            }
-            existing?.orderOut(nil)
-            defer { existing?.orderBack(nil) }
-            NSApp.activate(ignoringOtherApps: true)
-            direct.openFiles(files, mode: mode)
-            if let message = direct.notice { showError(message) }
-            else if !direct.error.isEmpty { showError(direct.error) }
-        } catch { showError(error.localizedDescription) }
+    private func openDocuments(_ files: [URL]) throws {
+        let input = try ArchiveInput(files)
+        let direct = input.isDirectExtraction
+        if direct { hideMain() }
+        else { navigation.dropReader.cancel() }
+        let model = direct ? ArchiveModel(queue: archive.queue) : archive
+        model.configure(try Preferences.shared.menuConfiguration().archive)
+        let prior = model.submitted
+        model.receive(input)
+        if direct {
+            if let message = model.notice { showError(message) }
+            else if !model.error.isEmpty { showError(model.error) }
+        } else {
+            let form: Page = model.mode.image ? .images : .archives
+            showMain(prior != model.submitted ? .tasks : form)
+        }
     }
 
     private func showError(_ message: String) {

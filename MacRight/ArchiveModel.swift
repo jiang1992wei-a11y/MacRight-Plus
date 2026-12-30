@@ -12,6 +12,30 @@ enum ArchiveOpenMode: String, CaseIterable {
     }
 }
 
+// 在显示窗口前完成分流。访达扩展的一次性链接只在这里验证和消费一次。
+enum ArchiveInput {
+    case documents([URL], ArchiveOpenMode)
+    case finder(ArchiveRequest)
+
+    init(_ urls: [URL], store: Preferences = .shared, defaults: UserDefaults = .standard) throws {
+        if urls.count == 1, let url = urls.first, url.scheme == ArchiveRequest.scheme {
+            self = .finder(try ArchiveRequest.receive(url, store: store))
+        } else {
+            guard !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { throw SettingsError("请选择本机文件。") }
+            let mode = defaults.string(forKey: ArchiveOpenMode.preferenceKey)
+                .flatMap(ArchiveOpenMode.init(rawValue:)) ?? .folder
+            self = .documents(urls, mode)
+        }
+    }
+
+    var isDirectExtraction: Bool {
+        switch self {
+        case .documents(let files, let mode): return !mode.usesMainWindow(for: files)
+        case .finder(let request): return request.action == .extract || request.action == .here
+        }
+    }
+}
+
 // 用户主动选择记住的目录仅保存在主程序的偏好中，不随菜单配置或备份导出。
 @MainActor
 final class ArchiveFolderGrants: ObservableObject {
@@ -178,43 +202,45 @@ final class ArchiveModel: ObservableObject {
         }
     }
 
-    func receive(_ url: URL) {
-        guard url.scheme == ArchiveRequest.scheme else { return }
-        do {
-            let request = try ArchiveRequest.receive(url)
-            // 应用由扩展唤起时，主窗口的配置读取可能尚未结束。
-            configure(try Preferences.shared.menuConfiguration().archive)
-            reset()
-            let dir = request.resolveParent()
-            session[dir.standardizedFileURL.path] = ArchiveDirectoryAccess(dir)
-            switch request.action {
-            case .browseImage, .mount, .eject, .verifyImage, .extractImage: mode = .browseImage
-            case .makeImage: mode = .makeImage
-            case .convert: mode = .convert
-            case .preview, .test: mode = .preview
-            default: mode = request.action.extracting ? .unpack : .pack
-            }
-            setInputs(request.names.map { dir.appendingPathComponent($0) })
-            sourceDirectory = dir
-            switch request.action {
-            case .encrypt:
-                setFormat(.seven)
-                encrypted = true
-            case .separate: separate = true
-            case .zip: start()
-            case .here, .extract:
-                here = request.action == .here
-                if here { location = "source" }
-                start()
-            case .preview, .browseImage: preview()
-            case .extractImage: preview(extractWhenReady: true)
-            case .mount: preview(.mount)
-            case .eject: preview(.eject)
-            case .verifyImage: preview(.verify)
-            case .test: testArchive()
-            case .unpack, .pack, .makeImage, .convert: break
-            }
-        } catch { notice = error.localizedDescription }
+    func receive(_ input: ArchiveInput) {
+        switch input {
+        case .documents(let files, let action): openFiles(files, mode: action)
+        case .finder(let request): receiveFinderRequest(request)
+        }
+    }
+
+    private func receiveFinderRequest(_ request: ArchiveRequest) {
+        notice = nil
+        reset()
+        let dir = request.resolveParent()
+        session[dir.standardizedFileURL.path] = ArchiveDirectoryAccess(dir)
+        switch request.action {
+        case .browseImage, .mount, .eject, .verifyImage, .extractImage: mode = .browseImage
+        case .makeImage: mode = .makeImage
+        case .convert: mode = .convert
+        case .preview, .test: mode = .preview
+        default: mode = request.action.extracting ? .unpack : .pack
+        }
+        setInputs(request.names.map { dir.appendingPathComponent($0) })
+        sourceDirectory = dir
+        switch request.action {
+        case .encrypt:
+            setFormat(.seven)
+            encrypted = true
+        case .separate: separate = true
+        case .zip: start()
+        case .here, .extract:
+            here = request.action == .here
+            if here { location = "source" }
+            start(documentOpen: here ? .here : .folder)
+        case .preview, .browseImage: preview()
+        case .extractImage: preview(extractWhenReady: true)
+        case .mount: preview(.mount)
+        case .eject: preview(.eject)
+        case .verifyImage: preview(.verify)
+        case .test: testArchive()
+        case .unpack, .pack, .makeImage, .convert: break
+        }
     }
 
     // 系统“打开方式”只接收本机文件。操作来自本机设置，保存位置来自偏好或用户选择。
@@ -569,10 +595,8 @@ final class ArchiveModel: ObservableObject {
             output = URL(fileURLWithPath: String(cString: home), isDirectory: true)
                 .appendingPathComponent(location == "desktop" ? "Desktop" : "Downloads", isDirectory: true)
         }
-        // 双击解压到同名文件夹时，即使沙盒临时可写也先让用户选择位置。
-        // 显式记住的原目录仍可直接使用。手动任务、右键和「当前位置」沿用原规则。
-        let chooseOnOpen = documentOpen == .folder && destination == nil &&
-            !(canRemember && sourceAccess(source) != nil)
+        // 目录授权只决定访问权限。同名文件夹模式仍由用户选择本次输出位置。
+        let chooseOnOpen = documentOpen == .folder && destination == nil
         if chooseOnOpen || (destination == nil && location == "choose") || !fm.isWritableFile(atPath: output.path) {
             guard let dir = try chooseFolder(output, source: false, canRemember: canRemember) else { return nil }
             guard fm.isWritableFile(atPath: dir.path) else { throw SettingsError("保存位置不可写，请选择其他目录。") }

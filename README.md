@@ -52,7 +52,7 @@ Saving menu or archive preferences upgrades older configurations to schema v6. E
 
 In Archive Preferences, enable individual types or choose **全部关联** to associate all ten archive types. macOS may ask for confirmation for each type. DMG and ISO are separate opt-ins. **恢复原有默认应用** restores recorded handlers only for types that still open in MacRight+.
 
-By default, double-clicking an archive opens the destination picker directly. Confirm to extract into a matching folder in the background, or cancel to skip the job. A remembered source folder can be used automatically when saving beside the archive. The task center opens if a password is needed or extraction fails. You can also extract in place, preview the contents or review the extraction options each time. Finder context menu commands keep their own behavior. Clear saved folder access in Archive Preferences.
+Double-clicking an archive in the default mode or choosing **解压到同名文件夹** in Finder opens the destination picker directly, even if the source folder was previously authorized. Confirm to extract into a matching folder in the background, or cancel to skip the job. The task center opens if a password is needed or extraction fails. You can also extract in place, preview the contents or review the extraction options each time. Clear saved folder access in Archive Preferences.
 
 TAR.GZ, TAR.BZ2 and TAR.XZ share system file types with GZ, BZ2 and XZ respectively. MacRight+ handles both TAR archives and single compressed files. Use the context menu or file picker for the first part of a split archive. The app does not claim the generic `.001` extension.
 
