@@ -377,7 +377,7 @@ struct ArchivePasswordView: View {
 @MainActor
 struct ArchivePreferencesView: View {
     @EnvironmentObject private var store: MenuStore
-    @AppStorage(ArchiveMenuBar.preferenceKey) private var showMenuBar = false
+    @AppStorage(ArchiveMenuBar.preferenceKey) private var showProgressText = false
     private var format: ArchiveFormat { ArchiveFormat(rawValue: store.config.archive.format) ?? .zip }
 
     private var defaultFormat: Binding<ArchiveFormat> {
@@ -434,9 +434,9 @@ struct ArchivePreferencesView: View {
                 }.pickerStyle(.segmented)
                 Toggle("完成后在访达中选中结果", isOn: store.binding(\.archive.selectResults))
                 Toggle("任务完成提醒", isOn: store.binding(\.archive.notify))
-                Toggle(isOn: $showMenuBar) {
-                    Text("在菜单栏显示任务进度")
-                    Text("关闭主窗口后仍可查看进度、控制任务或打开任务中心。仅在本机生效。")
+                Toggle(isOn: $showProgressText) {
+                    Text("在菜单栏图标旁显示任务进度")
+                    Text("应用运行时始终显示图标。开启后，单个任务显示进度，多项任务显示数量。")
                 }
             }
             Label("保留原文件 · 重名自动编号 · 不保存密码", systemImage: "checkmark.shield")

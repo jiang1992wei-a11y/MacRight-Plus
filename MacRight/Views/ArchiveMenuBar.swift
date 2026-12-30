@@ -1,16 +1,16 @@
 import SwiftUI
 import Combine
 
-// 只在用户开启时插入菜单栏。Scene 本身不订阅队列，避免每次进度更新刷新整个应用。
+// 宿主运行时始终显示菜单栏入口。Scene 本身不订阅队列，避免每次进度更新刷新整个应用。
 @MainActor
 struct ArchiveMenuBar: Scene {
     nonisolated static let preferenceKey = "archiveShowMenuBar"
-    @AppStorage(ArchiveMenuBar.preferenceKey) private var enabled = false
+    let openSettings: () -> Void
     let queue: ArchiveQueue
 
     var body: some Scene {
-        MenuBarExtra(isInserted: $enabled) {
-            ArchiveMenuPanel(queue: queue)
+        MenuBarExtra {
+            ArchiveMenuPanel(queue: queue, openSettings: openSettings)
         } label: {
             ArchiveMenuLabel(queue: queue)
         }
@@ -21,6 +21,7 @@ struct ArchiveMenuBar: Scene {
 @MainActor
 private struct ArchiveMenuLabel: View {
     let queue: ArchiveQueue
+    @AppStorage(ArchiveMenuBar.preferenceKey) private var showProgressText = false
     @State private var status = ArchiveMenuState()
 
     private func refresh() {
@@ -31,7 +32,7 @@ private struct ArchiveMenuLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: status.symbol)
-            if !status.text.isEmpty { Text(status.text).monospacedDigit() }
+            if showProgressText && !status.text.isEmpty { Text(status.text).monospacedDigit() }
         }
         .accessibilityLabel("MacRight+，" + status.description)
         .help("MacRight+ · " + status.description)
@@ -46,6 +47,7 @@ private struct ArchiveMenuLabel: View {
 @MainActor
 private struct ArchiveMenuPanel: View {
     @ObservedObject var queue: ArchiveQueue
+    let openSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -111,6 +113,18 @@ private struct ArchiveMenuPanel: View {
                 Label("\(failures) 项失败", systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             }
             ArchiveBulkControls(queue: queue)
+            Divider()
+            HStack {
+                Button("打开设置…") {
+                    dismiss()
+                    openSettings()
+                }
+                Spacer()
+                Button("退出 MacRight+") {
+                    dismiss()
+                    NSApp.terminate(nil)
+                }
+            }
         }
         .padding(16)
         .frame(width: 362)

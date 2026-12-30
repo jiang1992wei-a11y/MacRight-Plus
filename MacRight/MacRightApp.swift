@@ -7,13 +7,12 @@ struct MacRightApp: App {
 
     var body: some Scene {
         // 不声明自动创建的主窗口。由应用委托按启动原因决定是否显示设置。
-        Settings { EmptyView() }
+        ArchiveMenuBar(openSettings: { delegate.showMain(.general) }, queue: delegate.archive.queue)
             .commands {
                 CommandGroup(replacing: .appSettings) {
                     Button("设置…") { delegate.showMain() }.keyboardShortcut(",")
                 }
             }
-        ArchiveMenuBar(queue: delegate.archive.queue)
     }
 }
 

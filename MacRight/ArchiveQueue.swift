@@ -68,9 +68,9 @@ struct ArchivePanelSession {
     }
 }
 
-// 菜单栏只接收不含路径和口令的轻量状态，默认隐藏。单任务显示实际百分比，多任务显示数量。
+// 菜单栏只接收不含路径和口令的轻量状态。单任务显示实际百分比，多任务显示数量。
 struct ArchiveMenuState: Equatable {
-    var symbol = "archivebox"
+    var symbol = "cursorarrow.click"
     var text = ""
     var description = "没有进行中的任务"
 

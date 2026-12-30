@@ -46,7 +46,7 @@ Saving menu or archive preferences upgrades older configurations to schema v6. E
 - In the archive browser, click a filename and press Space or click the eye icon to preview a file up to 64 MiB. Enter a password first for encrypted contents. The info button shows item counts, expanded and selected sizes, and available compression, volume and encryption details.
 - Search across paths and replace, extend or reduce your selection using the matches. Drag a row handle or **拖出所选** to Finder. Each drag accepts up to 256 separate items. Descendants inside selected folders do not count toward that limit. Use **提取所选项目** for larger selections.
 - Pause, resume, cancel or retry failed jobs in the task center. Image creation can be paused only while queued. Confirm cancellation and retries, then enter any required passwords separately.
-- Enable **在菜单栏显示任务进度** under Archive Preferences → Tasks to monitor progress, use batch controls or open the task center while MacRight+ is running. The option is off by default.
+- While MacRight+ is running, click its menu bar icon to manage tasks, open settings or quit. Enable progress text next to the icon under Archive Preferences → Tasks.
 
 ## Default apps and double-click extraction
 
