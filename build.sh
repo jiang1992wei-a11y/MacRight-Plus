@@ -136,6 +136,7 @@ HOST_SOURCES=(
   "$PROJECT_DIR/MacRight/Views/ArchiveBrowserView.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveDragSource.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveMenuBar.swift"
+  "$PROJECT_DIR/MacRight/Views/ArchiveProgressPanel.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveQuickLook.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveOpeningView.swift"
   "$PROJECT_DIR/MacRight/Views/ArchiveMaintenanceView.swift"

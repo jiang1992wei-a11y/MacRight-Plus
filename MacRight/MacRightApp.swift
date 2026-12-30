@@ -44,8 +44,10 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     private var pending = [[URL]]()
     private var needsTasks = false
     private var pendingMain: Task<Void, Never>?
+    private var progress: ArchiveProgressPanel?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        progress = ArchiveProgressPanel(queue: archive.queue)
         Task.detached(priority: .background) {
             _ = ArchiveScratch.shared.interrupted(cleanPrivate: true)
         }
@@ -72,7 +74,8 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     // AppKit 可能先把已有窗口提到前面，再投递被挂起的打开文件事件。
     // 直接点击窗口时保留焦点，其他激活先撤下窗口，等系统区分打开应用和打开文件。
     func applicationWillBecomeActive(_ notification: Notification) {
-        guard let window, !window.isKeyWindow, !opening, NSApp.modalWindow == nil,
+        guard NSApp.activationPolicy() == .regular, let window, !window.isKeyWindow, !opening,
+              NSApp.modalWindow == nil, progress?.isVisible != true,
               NSApp.currentEvent?.windowNumber != window.windowNumber,
               NSEvent.pressedMouseButtons == 0, hideMain() else { return }
         requestMain()
@@ -103,6 +106,8 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     func showMain(_ page: Page? = nil) {
         pendingMain?.cancel()
         pendingMain = nil
+        // Info.plist 默认以 accessory 启动。仅在确实需要完整窗口时加入程序坞。
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         if let page { navigation.page = page }
         else if window == nil { navigation.page = archive.queue.activeCount > 0 ? .tasks : .menu }
         if window == nil {
@@ -130,6 +135,7 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
         navigation.dropReader.cancel()
         archive.clearPasswords()
         window = nil
+        NSApp.setActivationPolicy(.accessory)
     }
 
     // 同一打开事件中的文件作为一批处理，保留不同打开事件各自的目录授权。
@@ -164,9 +170,13 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
 
     private func openDocuments(_ files: [URL]) throws {
         let input = try ArchiveInput(files)
-        let direct = input.isDirectExtraction
-        if direct { hideMain() }
-        else { navigation.dropReader.cancel() }
+        let direct = input.runsInBackground
+        if direct {
+            hideMain()
+            if window?.isVisible != true && NSApp.activationPolicy() != .accessory {
+                NSApp.setActivationPolicy(.accessory)
+            }
+        } else { navigation.dropReader.cancel() }
         let model = direct ? ArchiveModel(queue: archive.queue) : archive
         model.configure(try Preferences.shared.menuConfiguration().archive)
         let prior = model.submitted

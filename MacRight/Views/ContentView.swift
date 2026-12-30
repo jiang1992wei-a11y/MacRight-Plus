@@ -220,7 +220,9 @@ struct ContentView: View {
         .onChange(of: store.config.archive.notify) { enabled in
             if enabled && page == .archivePreferences { archive.requestNotifications() }
         }
-        .onChange(of: archive.submitted) { _ in page = .tasks }
+        .onChange(of: archive.submitted) { _ in
+            if !archive.submittedToPanel { page = .tasks }
+        }
         .onReceive(archive.queue.$upgrading.removeDuplicates()) { if $0 { page = .tasks } }
         .onChange(of: page) { if $0 != .archives && $0 != .images { archive.clearPasswords() } }
         .onDisappear { dropReader.cancel(); archive.clearPasswords() }

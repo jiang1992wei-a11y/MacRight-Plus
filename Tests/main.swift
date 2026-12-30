@@ -770,6 +770,7 @@ func sidebarIconTest() throws {
     let data = try Data(contentsOf: project.appendingPathComponent("MacRight/Info.plist"))
     let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
     let icons = plist?["CFBundleIcons"] as? [String: Any]
+    require(plist?["LSUIElement"] as? Bool == true, "启动时必须先以无程序坞图标的代理应用接收文件")
     let primary = icons?["CFBundlePrimaryIcon"] as? [String: Any]
     require(primary?["CFBundleIconFile"] as? String == "AppIcon")
     require(primary?["CFBundleSymbolName"] as? String == "externaldrive")

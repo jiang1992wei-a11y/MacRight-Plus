@@ -8,6 +8,9 @@
     <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <!-- 从访达打开时以代理应用启动，避免系统在投递文件事件前创建程序坞图标。 -->
+    <key>LSUIElement</key>
+    <true/>
     <key>CFBundleName</key>
     <string>MacRight+</string>
     <key>CFBundleDisplayName</key>

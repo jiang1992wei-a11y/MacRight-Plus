@@ -28,10 +28,11 @@ enum ArchiveInput {
         }
     }
 
-    var isDirectExtraction: Bool {
+    var runsInBackground: Bool {
         switch self {
         case .documents(let files, let mode): return !mode.usesMainWindow(for: files)
-        case .finder(let request): return request.action == .extract || request.action == .here
+        case .finder(let request):
+            return request.action == .zip || request.action == .extract || request.action == .here
         }
     }
 }
@@ -155,6 +156,7 @@ final class ArchiveModel: ObservableObject {
     @Published private(set) var error = ""
     @Published private(set) var revision = UUID()
     @Published private(set) var submitted = UUID()
+    private(set) var submittedToPanel = false
     @Published var notice: String?
 
     let queue: ArchiveQueue
@@ -498,6 +500,8 @@ final class ArchiveModel: ObservableObject {
             panel.accessoryView = remember
             panel.isAccessoryViewDisclosed = true
         }
+        // 无程序坞图标的代理应用也要把系统选择器显示在访达前面。
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
         guard panel.runModal() == .OK, let selected = panel.url else { return nil }
         return (selected, canRemember && remember.state == .on)
     }
@@ -582,6 +586,7 @@ final class ArchiveModel: ObservableObject {
                                   hideNames: false, extracting: true, here: false, testing: true)
             try queue.enqueue([test], access: sourceAccess(source))
             reset()
+            submittedToPanel = false
             submitted = UUID()
         } catch { self.error = error.localizedDescription }
     }
@@ -628,8 +633,10 @@ final class ArchiveModel: ObservableObject {
                 let granted = sourceAccess(source)
                 pending += makeJobs(for: files, in: output).map { ($0, granted) }
             }
-            try queue.enqueueBatch(pending, backgroundOpen: documentOpen != nil)
+            let floating = mode == .pack || mode == .unpack || mode == .preview
+            try queue.enqueueBatch(pending, showProgressPanel: floating)
             reset()
+            submittedToPanel = floating
             submitted = UUID()
         } catch { self.error = error.localizedDescription }
     }

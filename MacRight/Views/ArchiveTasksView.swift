@@ -7,7 +7,7 @@ struct ArchiveTasksView: View {
     @State private var passwordTask: ArchiveTask?
 
     private var needsPassword: UUID? {
-        queue.tasks.first { $0.phase == .password && $0.batchCount == 1 }?.id
+        queue.tasks.first { !$0.showProgressPanel && $0.phase == .password && $0.batchCount == 1 }?.id
     }
 
     var body: some View {
@@ -305,7 +305,7 @@ private struct ArchiveTaskRow: View {
 }
 
 @MainActor
-private struct ArchivePasswordView: View {
+struct ArchivePasswordView: View {
     @ObservedObject var queue: ArchiveQueue
     let task: ArchiveTask
     @Environment(\.dismiss) private var dismiss

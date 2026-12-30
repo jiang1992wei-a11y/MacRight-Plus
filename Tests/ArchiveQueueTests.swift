@@ -337,20 +337,21 @@ struct ArchiveQueueTests {
         grants.clear()
         open(broken)
         try await waitFor("后台解压错误可见") { queue.activeCount == 0 }
-        precondition(prompts == 3 && attention == 1 && queue.tasks.first?.phase == .failed)
+        precondition(prompts == 3 && attention == 0 && queue.tasks.first?.phase == .failed)
+        precondition(queue.tasks.first?.showProgressPanel == true)
         open(secure)
         try await waitFor("后台解压密码请求") { queue.tasks.first?.phase == .password }
-        precondition(prompts == 4 && attention == 2)
+        precondition(prompts == 4 && attention == 0 && queue.tasks.first?.showProgressPanel == true)
         queue.cancel(queue.tasks[0].id)
         try await waitFor("取消密码输入") { queue.activeCount == 0 }
-        precondition(attention == 2)
+        precondition(attention == 0)
         print("PASS: direct open picker, cancellation, remembered folder, background completion, password and failure routing")
 
         let store = Preferences(root: root.appendingPathComponent("交接"))
         for action in [ArchiveAction.extract, .here, .unpack, .preview, .test, .convert] {
             let (link, record) = try ArchiveRequest.stage(action: action, urls: [zip], store: store)
             let input = try ArchiveInput([link], store: store)
-            precondition(input.isDirectExtraction == (action == .extract || action == .here))
+            precondition(input.runsInBackground == (action == .extract || action == .here))
             precondition(!fm.fileExists(atPath: record.path))
             precondition((try? ArchiveInput([link], store: store)) == nil)
             if action == .extract {
@@ -361,15 +362,61 @@ struct ArchiveQueueTests {
                     return nil
                 }
                 cancelled.receive(input)
-                precondition(prompts == 5 && queue.tasks.map(\.id) == prior && attention == 2)
+                precondition(prompts == 5 && queue.tasks.map(\.id) == prior && attention == 0)
             }
         }
         for mode in ArchiveOpenMode.allCases {
             let input = ArchiveInput.documents([zip], mode)
-            precondition(input.isDirectExtraction == (mode == .folder || mode == .here))
-            precondition(!ArchiveInput.documents([root.appendingPathComponent("测试.dmg")], mode).isDirectExtraction)
+            precondition(input.runsInBackground == (mode == .folder || mode == .here))
+            precondition(!ArchiveInput.documents([root.appendingPathComponent("测试.dmg")], mode).runsInBackground)
         }
+        let (quick, _) = try ArchiveRequest.stage(action: .zip, urls: [plain], store: store)
+        let input = try ArchiveInput([quick], store: store)
+        precondition(input.runsInBackground)
+        let background = ArchiveModel(queue: queue, grants: grants) { _, _, _ in (root, false) }
+        var preferences = ArchivePreferences()
+        preferences.location = "choose"
+        background.configure(preferences)
+        background.receive(input)
+        precondition(background.submittedToPanel && queue.tasks[0].showProgressPanel && !queue.tasks[0].extracting)
+        try await waitFor("快速压缩后台完成") { queue.activeCount == 0 }
+        precondition(attention == 0 && queue.tasks[0].phase == .finished)
         print("PASS: direct Finder extraction picker, single-use handoff, cancellation and explicit window routes")
+    }
+
+    static func testPanelSession() {
+        var session = ArchivePanelSession()
+        var a = ArchiveTask(id: UUID(), title: "甲.zip", detail: "", extracting: true,
+                            encrypted: false, batchCount: 1, showProgressPanel: true)
+        var b = ArchiveTask(id: UUID(), title: "乙.zip", detail: "", extracting: false,
+                            encrypted: false, batchCount: 1, showProgressPanel: true)
+        var other = b
+        other.showProgressPanel = false
+        precondition(session.rows([a, other]).map(\.id) == [a.id])
+        a.phase = .running
+        a.copyFraction = 0.25
+        precondition(session.rows([a])[0].displayedProgress == 0.25)
+        session.dismiss([a])
+        a.phase = .paused
+        precondition(session.rows([a]).isEmpty)
+        a.phase = .password
+        precondition(session.rows([a]).count == 1)
+        a.phase = .finished
+        precondition(session.rows([a, b]).map(\.id) == [b.id])
+        b.phase = .cancelled
+        let last = session.rows([a, b])
+        precondition(last.count == 1 && last[0].phase == .cancelled)
+        session.dismiss(last)
+        precondition(session.rows([a, b]).isEmpty)
+        b.attempt = UUID()
+        b.phase = .running
+        precondition(session.rows([b]).count == 1)
+        session.dismiss([b])
+        b.phase = .failed
+        precondition(session.rows([b]).count == 1)
+        session.dismiss([b])
+        precondition(session.rows([b]).isEmpty)
+        print("PASS: floating progress, concurrent jobs, close without cancelling, password, failure and retry isolation")
     }
 
     static func testBatchLifetime(tool: URL, secure: URL, plain: URL, dest: URL) async throws {
@@ -652,6 +699,7 @@ struct ArchiveQueueTests {
 
         try await testArchiveModes(tool: tool, files: originals, dest: dest)
         try await testOpenFiles(tool: tool, file: originals[0], dest: dest)
+        testPanelSession()
         try await testDirectOpen(tool: tool, secure: protected[0], plain: unpack[0], dest: dest)
         try await testBatchLifetime(tool: tool, secure: protected[0], plain: unpack[0], dest: dest)
         try await testBulkControls(tool: tool, secure: protected[0], plain: unpack[0], dest: dest)
