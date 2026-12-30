@@ -33,6 +33,7 @@ struct ArchiveView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var revealPassword = false
     @State private var proposedFormat: ArchiveFormat?
+    @State private var pickingDestination = false
     @State private var advanced = false
     @State private var showSelection = false
     @State private var customSize = false
@@ -125,6 +126,7 @@ struct ArchiveView: View {
             Divider()
             actions
         }
+        .disabled(model.choosingOutput || pickingDestination)
         .onAppear { resetEditingState() }
         .onDisappear { revealPassword = false }
         .onChange(of: scenePhase) { if $0 != .active { revealPassword = false } }
@@ -566,7 +568,7 @@ struct ArchiveView: View {
                 model.reset()
                 model.setMode(mode)
             }.fixedSize()
-            Button(startTitle, action: model.start)
+            Button(startTitle) { Task { await model.start() } }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 .disabled(model.inputs.isEmpty || invalidSize ||
                           (model.mode.browser && (browser.catalog?.hasSelection != true || browser.busy || browser.locked != nil)))
@@ -603,8 +605,12 @@ struct ArchiveView: View {
         panel.canCreateDirectories = true
         panel.directoryURL = destination
         let revision = model.revision
-        guard panel.runModal() == .OK, model.revision == revision, let url = panel.url else { return }
-        model.setDestination(url)
+        pickingDestination = true
+        panel.begin { response in
+            pickingDestination = false
+            guard response == .OK, model.revision == revision, let url = panel.url else { return }
+            model.setDestination(url)
+        }
     }
 }
 

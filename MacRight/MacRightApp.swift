@@ -41,7 +41,6 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     private var launched = false
     private var opening = false
     private var pending = [[URL]]()
-    private var needsTasks = false
     private var pendingMain: Task<Void, Never>?
     private var progress: ArchiveProgressPanel?
     private var temporaryRun = false
@@ -58,9 +57,7 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
             _ = ArchiveScratch.shared.interrupted(cleanPrivate: true)
         }
         taskRequests = archive.queue.taskCenterRequests.sink { [weak self] in
-            guard let self else { return }
-            if self.opening { self.needsTasks = true }
-            else { self.showMain(.tasks) }
+            self?.showMain(.tasks)
         }
         launched = true
         // AppKit 可能等应用激活后才投递打开文件事件，不能仅凭队列为空判断普通启动。
@@ -160,25 +157,24 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     private func scheduleOpen() {
         guard launched, !pending.isEmpty, !opening else { return }
         opening = true
-        // 先返回系统的启动或打开回调，再进入选择目录的模态事件循环。
-        DispatchQueue.main.async { self.drain() }
+        // 先返回系统的启动或打开回调，再处理目录选择。
+        Task { @MainActor in await self.drain() }
     }
 
-    private func drain() {
+    private func drain() async {
         defer {
             opening = false
-            if needsTasks { needsTasks = false; showMain(.tasks) }
             scheduleIdleExit()
         }
         while let urls = pending.first {
-            do { try openDocuments(urls) }
+            do { try await openDocuments(urls) }
             catch { showError(error.localizedDescription) }
-            // runModal 的嵌套事件循环会收到新的打开请求，处理结束后才释放当前批次。
+            // 等待目录选择时仍可收到新的打开请求，处理结束后才释放当前批次。
             pending.removeFirst()
         }
     }
 
-    private func openDocuments(_ files: [URL]) throws {
+    private func openDocuments(_ files: [URL]) async throws {
         // 仅由文件交接启动的会话自动退出，不能丢弃用户打开的编辑窗口。
         if window == nil { temporaryRun = true }
         let input = try ArchiveInput(files)
@@ -192,7 +188,7 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
         let model = direct ? ArchiveModel(queue: archive.queue) : archive
         model.configure(try Preferences.shared.menuConfiguration().archive)
         let prior = model.submitted
-        model.receive(input)
+        await model.receive(input)
         if direct {
             if let message = model.notice { showError(message) }
             else if !model.error.isEmpty { showError(model.error) }
@@ -203,7 +199,7 @@ private final class ArchiveAppDelegate: NSObject, NSApplicationDelegate, NSWindo
     }
 
     private var canExitWhenIdle: Bool {
-        temporaryRun && window == nil && pending.isEmpty && !opening && !needsTasks &&
+        temporaryRun && window == nil && pending.isEmpty && !opening &&
         archive.queue.activeCount == 0 && !archive.queue.upgrading && waiting == nil &&
         progress?.isVisible != true
     }

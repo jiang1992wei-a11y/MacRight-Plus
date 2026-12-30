@@ -166,7 +166,8 @@ final class ArchiveModel: ObservableObject {
     private var session: [String: ArchiveDirectoryAccess] = [:]
     private var grantChanges: AnyCancellable?
     typealias FolderPicker = (_ folder: URL, _ source: Bool, _ canRemember: Bool) -> (url: URL, remember: Bool)?
-    private let folderPicker: FolderPicker
+    private let folderPicker: FolderPicker?
+    @Published private(set) var choosingOutput = false
 
     init(queue: ArchiveQueue? = nil, browser: ArchiveBrowser? = nil, grants: ArchiveFolderGrants? = nil,
          folderPicker: FolderPicker? = nil) {
@@ -174,7 +175,7 @@ final class ArchiveModel: ObservableObject {
         self.grants = grants
         self.queue = queue ?? ArchiveQueue(grants: grants)
         self.browser = browser ?? ArchiveBrowser()
-        self.folderPicker = folderPicker ?? Self.presentFolder
+        self.folderPicker = folderPicker
         grantChanges = grants.invalidated.sink { [weak self] paths in
             for path in paths { self?.session[path] = nil }
         }
@@ -204,14 +205,14 @@ final class ArchiveModel: ObservableObject {
         }
     }
 
-    func receive(_ input: ArchiveInput) {
+    func receive(_ input: ArchiveInput) async {
         switch input {
-        case .documents(let files, let action): openFiles(files, mode: action)
-        case .finder(let request): receiveFinderRequest(request)
+        case .documents(let files, let action): await openFiles(files, mode: action)
+        case .finder(let request): await receiveFinderRequest(request)
         }
     }
 
-    private func receiveFinderRequest(_ request: ArchiveRequest) {
+    private func receiveFinderRequest(_ request: ArchiveRequest) async {
         notice = nil
         reset()
         let dir = request.resolveParent()
@@ -230,11 +231,11 @@ final class ArchiveModel: ObservableObject {
             setFormat(.seven)
             encrypted = true
         case .separate: separate = true
-        case .zip: start()
+        case .zip: await start()
         case .here, .extract:
             here = request.action == .here
             if here { location = "source" }
-            start(documentOpen: here ? .here : .folder)
+            await start(documentOpen: here ? .here : .folder)
         case .preview, .browseImage: preview()
         case .extractImage: preview(extractWhenReady: true)
         case .mount: preview(.mount)
@@ -247,7 +248,7 @@ final class ArchiveModel: ObservableObject {
 
     // 系统“打开方式”只接收本机文件。操作来自本机设置，保存位置来自偏好或用户选择。
     // 访达扩展的单次交接链接仍由 receive 单独校验，不能作为文件或选项传入。
-    func openFiles(_ urls: [URL], mode action: ArchiveOpenMode) {
+    func openFiles(_ urls: [URL], mode action: ArchiveOpenMode) async {
         notice = nil
         var files = [URL]()
         var seen = Set<String>()
@@ -303,7 +304,7 @@ final class ArchiveModel: ObservableObject {
         case .folder, .here:
             here = action == .here
             if here { location = "source" }
-            start(documentOpen: action)
+            await start(documentOpen: action)
         }
     }
 
@@ -483,7 +484,7 @@ final class ArchiveModel: ObservableObject {
         }
     }
 
-    private static func presentFolder(_ url: URL, source: Bool, canRemember: Bool) -> (URL, Bool)? {
+    private static func folderPanel(_ url: URL, source: Bool, canRemember: Bool) -> (NSOpenPanel, NSButton) {
         let panel = NSOpenPanel()
         panel.directoryURL = url
         panel.message = source ? "请选择“\(url.lastPathComponent)”以允许读取所选项目及分卷。"
@@ -502,15 +503,44 @@ final class ArchiveModel: ObservableObject {
         }
         // 无程序坞图标的代理应用也要把系统选择器显示在访达前面。
         if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
-        guard panel.runModal() == .OK, let selected = panel.url else { return nil }
-        return (selected, canRemember && remember.state == .on)
+        return (panel, remember)
     }
 
-    private func chooseFolder(_ url: URL, source: Bool, canRemember: Bool) throws -> URL? {
+    private func confirmSource(_ url: URL) throws -> URL? {
+        let token = revision
+        let choice: (URL, Bool)?
+        if let folderPicker {
+            choice = folderPicker(url, true, true)
+        } else {
+            let (panel, remember) = Self.folderPanel(url, source: true, canRemember: true)
+            guard panel.runModal() == .OK, let selected = panel.url else { return nil }
+            choice = (selected, remember.state == .on)
+        }
+        guard let (selected, remember) = choice, token == revision else { return nil }
+        return try acceptFolder(selected, for: url, source: true, canRemember: true, remember: remember)
+    }
+
+    private func chooseOutput(_ url: URL, canRemember: Bool) async throws -> URL? {
         let token = revision
         let prior = (destination, location)
-        guard let (selected, remember) = folderPicker(url, source, canRemember),
-              token == revision, prior == (destination, location) else { return nil }
+        choosingOutput = true
+        defer { choosingOutput = false }
+        let choice: (URL, Bool)?
+        if let folderPicker {
+            choice = folderPicker(url, false, canRemember)
+        } else {
+            // 不进入应用级模态循环，菜单栏和其他窗口仍可处理点击。
+            let (panel, remember) = Self.folderPanel(url, source: false, canRemember: canRemember)
+            guard await panel.begin() == .OK, let selected = panel.url else { return nil }
+            choice = (selected, canRemember && remember.state == .on)
+        }
+        guard let (selected, remember) = choice, token == revision,
+              prior == (destination, location) else { return nil }
+        try validate()
+        return try acceptFolder(selected, for: url, source: false, canRemember: canRemember, remember: remember)
+    }
+
+    private func acceptFolder(_ selected: URL, for url: URL, source: Bool, canRemember: Bool, remember: Bool) throws -> URL? {
         let original = selected.standardizedFileURL.path == url.standardizedFileURL.path
         guard selected.isFileURL, !(source || remember) || original else {
             throw SettingsError("请选择原目录“\(url.lastPathComponent)”。更换保存位置时请取消勾选记住原目录。")
@@ -556,7 +586,7 @@ final class ArchiveModel: ObservableObject {
             if let grant = grants.resolve(source) { session[sourcePath] = grant }
         }
         if readableNow || readable() { return true }
-        guard try chooseFolder(source, source: true, canRemember: true) != nil else { return false }
+        guard try confirmSource(source) != nil else { return false }
         guard readable() else {
             throw SettingsError("无法读取所选项目，请检查原目录权限或重新选择文件。")
         }
@@ -569,7 +599,7 @@ final class ArchiveModel: ObservableObject {
             guard try authorizeSource(source) else { return }
             error = ""
             browser.open(file, action: action) { [weak self] in
-                if extractWhenReady { self?.start() }
+                if extractWhenReady { Task { await self?.start() } }
             }
         } catch { self.error = error.localizedDescription }
     }
@@ -591,7 +621,7 @@ final class ArchiveModel: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
-    private func outputFolder(_ source: URL, files: [URL], documentOpen: ArchiveOpenMode?) throws -> URL? {
+    private func outputFolder(_ source: URL, files: [URL], documentOpen: ArchiveOpenMode?) async throws -> URL? {
         let fm = FileManager.default
         let canRemember = location == "source" && destination == nil
         guard try authorizeSource(source, files: files, writing: canRemember) else { return nil }
@@ -603,7 +633,7 @@ final class ArchiveModel: ObservableObject {
         // 目录授权只决定访问权限。同名文件夹模式仍由用户选择本次输出位置。
         let chooseOnOpen = documentOpen == .folder && destination == nil
         if chooseOnOpen || (destination == nil && location == "choose") || !fm.isWritableFile(atPath: output.path) {
-            guard let dir = try chooseFolder(output, source: false, canRemember: canRemember) else { return nil }
+            guard let dir = try await chooseOutput(output, canRemember: canRemember) else { return nil }
             guard fm.isWritableFile(atPath: dir.path) else { throw SettingsError("保存位置不可写，请选择其他目录。") }
             output = dir
             if location != "source" || destination != nil { destination = dir }
@@ -611,11 +641,12 @@ final class ArchiveModel: ObservableObject {
         return output
     }
 
-    func start() {
-        start(documentOpen: nil)
+    func start() async {
+        await start(documentOpen: nil)
     }
 
-    private func start(documentOpen: ArchiveOpenMode?) {
+    private func start(documentOpen: ArchiveOpenMode?) async {
+        guard !choosingOutput else { return }
         guard !queue.upgrading else { error = ArchiveQueue.upgradeMessage; return }
         error = ""
         do {
@@ -629,7 +660,7 @@ final class ArchiveModel: ObservableObject {
                 let parent = file.deletingLastPathComponent()
                 guard seen.insert(parent.path).inserted, let files = groups[parent.path] else { continue }
                 let source = groups.count == 1 ? sourceDirectory ?? parent : parent
-                guard let output = try outputFolder(source, files: files, documentOpen: documentOpen) else { return }
+                guard let output = try await outputFolder(source, files: files, documentOpen: documentOpen) else { return }
                 let granted = sourceAccess(source)
                 pending += makeJobs(for: files, in: output).map { ($0, granted) }
             }

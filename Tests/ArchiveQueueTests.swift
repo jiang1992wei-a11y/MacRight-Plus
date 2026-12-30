@@ -79,7 +79,7 @@ struct ArchiveQueueTests {
         browser.clear()
         precondition(browser.password.isEmpty && browser.catalog == nil)
         model.browser.catalog?.toggleAll()
-        model.start()
+        await model.start()
         precondition(!model.error.isEmpty && queue.tasks.isEmpty)
         let selected = files[1].lastPathComponent
         let index = model.browser.catalog!.items.firstIndex { $0.path == selected }!
@@ -87,7 +87,7 @@ struct ArchiveQueueTests {
         let extraction = try model.makeJobs(in: dest)
         precondition(extraction.count == 1 && extraction[0].selectedPaths == [selected])
         precondition(extraction[0].extracting && extraction[0].password == sourcePassword)
-        model.start()
+        await model.start()
         precondition(model.browser.catalog == nil && model.browser.password.isEmpty)
         try await waitFor("选择性提取") { queue.activeCount == 0 }
         precondition(queue.tasks.count == 1 && queue.tasks[0].phase == .finished)
@@ -107,7 +107,7 @@ struct ArchiveQueueTests {
         let conversion = try model.makeJobs(in: dest)
         precondition(conversion.count == 1 && conversion[0].converting && !conversion[0].extracting)
         precondition(conversion[0].sourcePassword == model.sourcePassword && conversion[0].password == targetPassword)
-        model.start()
+        await model.start()
         precondition(model.sourcePassword.isEmpty && model.password.isEmpty && model.confirmation.isEmpty)
         try await waitFor("源密码输入错误") { queue.tasks.first?.phase == .password }
         let task = queue.tasks[0]
@@ -184,14 +184,14 @@ struct ArchiveQueueTests {
         model.configure(prefs)
         model.password = "旧表单"
         model.setDestination(dest)
-        model.openFiles([archive, archive], mode: .ask)
+        await model.openFiles([archive, archive], mode: .ask)
         precondition(model.mode == .unpack && model.inputs == [archive] && model.here)
         precondition(model.name == "压缩.文档" && model.password.isEmpty && model.destination == nil)
         precondition(queue.tasks.isEmpty)
-        model.openFiles([archive], mode: .preview)
+        await model.openFiles([archive], mode: .preview)
         try await waitFor("双击预览") { !model.browser.busy }
         precondition(model.mode == .preview && model.browser.catalog?.items.map(\.path) == [file.lastPathComponent])
-        model.openFiles([archive, other], mode: .preview)
+        await model.openFiles([archive, other], mode: .preview)
         precondition(model.mode == .unpack && model.notice != nil && queue.tasks.isEmpty)
         let multiple = try model.makeJobs(in: dest)
         precondition(multiple.map(\.name) == ["压缩.文档", "副本"])
@@ -200,7 +200,7 @@ struct ArchiveQueueTests {
         precondition(ArchiveOpenMode.preview.usesMainWindow(for: [archive]))
         precondition(!ArchiveOpenMode.folder.usesMainWindow(for: [archive, other]))
         precondition(!ArchiveOpenMode.here.usesMainWindow(for: [archive]))
-        model.openFiles([archive, other], mode: .folder)
+        await model.openFiles([archive, other], mode: .folder)
         precondition(promptsForOpen.map(\.path) == [first.path, second.path])
         try await waitFor("跨目录批量解压") { queue.activeCount == 0 }
         precondition(queue.tasks.count == 2 && queue.tasks.allSatisfy { $0.phase == .finished })
@@ -211,7 +211,7 @@ struct ArchiveQueueTests {
         prefs.here = false
         prefs.location = "choose"
         model.configure(prefs)
-        model.openFiles([other], mode: .here)
+        await model.openFiles([other], mode: .here)
         precondition(promptsForOpen.count == 2)
         try await waitFor("忽略自选位置，解压到原处") { queue.activeCount == 0 }
         let direct = second.appendingPathComponent(file.lastPathComponent)
@@ -230,14 +230,14 @@ struct ArchiveQueueTests {
                           URL(string: "macright-archive://request/file.zip")!,
                           URL(string: archive.absoluteString + "?output=/tmp")!]
         for url in unsafeURLs {
-            model.openFiles([archive, url], mode: .here)
+            await model.openFiles([archive, url], mode: .here)
             precondition(model.notice != nil && queue.tasks.isEmpty)
         }
         let form = ArchiveModel(queue: queue, browser: ArchiveBrowser(executable: nil))
         for suffix in ["gz", "gzip", "bz2", "bz", "xz"] {
             let stream = first.appendingPathComponent("单文件.\(suffix)")
             try Data().write(to: stream)
-            form.openFiles([stream], mode: .ask)
+            await form.openFiles([stream], mode: .ask)
             precondition(form.mode == .unpack && form.name == "单文件")
             let jobs = try form.makeJobs(in: dest)
             precondition(jobs.first?.inputs == [stream])
@@ -246,9 +246,9 @@ struct ArchiveQueueTests {
             let image = first.appendingPathComponent("映像.\(suffix)")
             precondition(ArchiveOpenMode.folder.usesMainWindow(for: [image]))
             try Data().write(to: image)
-            form.openFiles([image], mode: .here)
+            await form.openFiles([image], mode: .here)
             precondition(form.mode == .browseImage && form.inputs == [image] && queue.tasks.isEmpty)
-            form.openFiles([image, archive], mode: .folder)
+            await form.openFiles([image, archive], mode: .folder)
             precondition(form.notice != nil && queue.tasks.isEmpty)
         }
         print("PASS: reject non-files, links, URL parameters and mixed images, support single streams and image routing")
@@ -295,11 +295,11 @@ struct ArchiveQueueTests {
         }
         picker.configure(prefs)
         change = { [weak picker] in picker?.setInputs([archive]) }
-        picker.openFiles([other], mode: .folder)
+        await picker.openFiles([other], mode: .folder)
         precondition(prompts == 1 && queue.tasks.isEmpty && picker.inputs == [archive])
         let declined = ArchiveModel(queue: queue, grants: grants) { _, _, _ in nil }
         declined.configure(prefs)
-        declined.openFiles([other], mode: .folder)
+        await declined.openFiles([other], mode: .folder)
         precondition(queue.tasks.isEmpty && declined.inputs == [other])
         print("PASS: stale picker result and cancellation cannot submit jobs or remember a different folder")
     }
@@ -319,27 +319,27 @@ struct ArchiveQueueTests {
         defer { token.cancel() }
         var prompts = 0
         var cancel = true
-        func open(_ file: URL) {
+        func open(_ file: URL) async {
             let form = ArchiveModel(queue: queue, grants: grants) { folder, source, _ in
                 precondition(!source)
                 prompts += 1
                 return cancel ? nil : (folder, false)
             }
-            form.openFiles([file], mode: .folder)
+            await form.openFiles([file], mode: .folder)
         }
-        open(zip)
+        await open(zip)
         precondition(prompts == 1 && queue.tasks.isEmpty && attention == 0)
         cancel = false
         try grants.remember(root, for: root)
-        open(zip)
+        await open(zip)
         try await waitFor("记住目录后仍先选择位置") { queue.activeCount == 0 }
         precondition(prompts == 2 && attention == 0 && queue.tasks.first?.phase == .finished)
         grants.clear()
-        open(broken)
+        await open(broken)
         try await waitFor("后台解压错误可见") { queue.activeCount == 0 }
         precondition(prompts == 3 && attention == 0 && queue.tasks.first?.phase == .failed)
         precondition(queue.tasks.first?.showProgressPanel == true)
-        open(secure)
+        await open(secure)
         try await waitFor("后台解压密码请求") { queue.tasks.first?.phase == .password }
         precondition(prompts == 4 && attention == 0 && queue.tasks.first?.showProgressPanel == true)
         queue.cancel(queue.tasks[0].id)
@@ -361,7 +361,7 @@ struct ArchiveQueueTests {
                     prompts += 1
                     return nil
                 }
-                cancelled.receive(input)
+                await cancelled.receive(input)
                 precondition(prompts == 5 && queue.tasks.map(\.id) == prior && attention == 0)
             }
         }
@@ -377,7 +377,7 @@ struct ArchiveQueueTests {
         var preferences = ArchivePreferences()
         preferences.location = "choose"
         background.configure(preferences)
-        background.receive(input)
+        await background.receive(input)
         precondition(background.submittedToPanel && queue.tasks[0].showProgressPanel && !queue.tasks[0].extracting)
         try await waitFor("快速压缩后台完成") { queue.activeCount == 0 }
         precondition(attention == 0 && queue.tasks[0].phase == .finished)
@@ -627,7 +627,7 @@ struct ArchiveQueueTests {
         model.separate = true
         let separate = try model.makeJobs(in: dest)
         precondition(separate.map(\.name) == ["报告.txt", "报告.md", "附件"])
-        model.start()
+        await model.start()
         precondition(queue.tasks.map(\.phase) == [.running, .waiting, .waiting])
         let first = queue.tasks[0].id
         queue.pause(first)
@@ -656,7 +656,7 @@ struct ArchiveQueueTests {
         model.setDestination(dest)
         let jobs = try model.makeJobs(in: dest)
         precondition(jobs.count == 3 && jobs.allSatisfy { $0.smart })
-        model.start()
+        await model.start()
         precondition(queue.tasks.map(\.phase) == [.running, .running, .waiting])
         try await waitFor("批量解压") { queue.activeCount == 0 }
         for (i, t) in queue.tasks.enumerated() {
@@ -680,7 +680,7 @@ struct ArchiveQueueTests {
         model.setExtracting(true)
         model.setInputs(protected + [unpack[0]])
         model.setDestination(dest)
-        model.start()
+        await model.start()
         try await waitFor("等待密码不阻塞后续任务") {
             queue.tasks.map(\.phase) == [.password, .password, .password, .finished]
         }
